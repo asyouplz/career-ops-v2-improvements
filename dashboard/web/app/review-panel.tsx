@@ -39,11 +39,41 @@ const candidateStatus: Record<string, string> = {
   Discarded: '종료·철회',
   Evaluated: '검토 대기',
   SKIP: '지원 제외',
+  Unregistered: '메일에서 확인 · 지원 미등록',
 };
+const candidateKey = (entry: MailReviewCandidate) =>
+  entry.candidate_id ||
+  (entry.tracker_id != null ? `tracker:${entry.tracker_id}` : '');
+const candidateDescription = (entry: MailReviewCandidate) =>
+  entry.kind === 'mail_company'
+    ? candidateStatus.Unregistered
+    : `기존 지원 기록 · 현재 ${candidateStatus[entry.status] || entry.status}`;
 const candidateLabel = (entry: MailReviewCandidate) =>
-  `${entry.company} · ${entry.role} · ${candidateStatus[entry.status] || entry.status}`;
+  `${entry.company} · ${entry.role} · ${candidateDescription(entry)}`;
 const searchText = (value: string) =>
   value.normalize('NFKC').toLocaleLowerCase('ko-KR').replace(/\s+/g, '');
+const unknownRoleNames = new Set([
+  '',
+  '직무확인필요',
+  '지원직무확인필요',
+  '직무미상',
+  '미확인',
+  'unknown',
+  '채용관련메일',
+]);
+const needsRole = (value: string) =>
+  unknownRoleNames.has(searchText(value)) || /확인필요|미확인/.test(searchText(value));
+const koreaToday = () => {
+  const parts = new Intl.DateTimeFormat('en', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  return ['year', 'month', 'day']
+    .map((type) => parts.find((part) => part.type === type)?.value || '')
+    .join('-');
+};
 const unknownCompanyNames = new Set([
   '',
   '회사',
@@ -107,19 +137,50 @@ function ReviewItem({
   // Always require the user to select an exact record, including a sole candidate.
   const [selected, setSelected] = useState('');
   const [inputValue, setInputValue] = useState('');
+  const [registrationRole, setRegistrationRole] = useState('');
+  const [applicationDate, setApplicationDate] = useState(koreaToday);
   const inputId = useId();
-  const candidate = item.candidates.find(
-    (entry) => String(entry.tracker_id) === selected,
+  const candidate = selected
+    ? item.candidates.find((entry) => candidateKey(entry) === selected)
+    : undefined;
+  const isMailCompany = candidate?.kind === 'mail_company';
+  const today = koreaToday();
+  const canRegister = Boolean(
+    isMailCompany &&
+    candidate?.candidate_id &&
+    !needsRole(registrationRole) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(applicationDate) &&
+    applicationDate <= today,
   );
-  const resolve = (action: 'link' | 'dismiss') =>
-    onResolve({
+  const selectCandidate = (entry: MailReviewCandidate | null) => {
+    setSelected(entry ? candidateKey(entry) : '');
+    setRegistrationRole(
+      entry?.kind === 'mail_company' &&
+        !needsRole(entry.role)
+        ? entry.role.trim()
+        : '',
+    );
+    setApplicationDate(koreaToday());
+  };
+  const resolve = (action: 'link' | 'dismiss' | 'register') => {
+    if (busy) return;
+    const base = {
       event_id: item.event_id,
       expected_revision: item.revision,
-      action,
-      ...(action === 'link' && candidate
-        ? { tracker_id: candidate.tracker_id }
-        : {}),
-    });
+    };
+    if (action === 'dismiss') onResolve({ ...base, action });
+    else if (action === 'register') {
+      if (!canRegister || !candidate) return;
+      onResolve({
+        ...base,
+        action,
+        candidate_id: candidate.candidate_id,
+        role: registrationRole.trim(),
+        application_date: applicationDate,
+      });
+    } else if (candidate?.tracker_id != null && !isMailCompany)
+      onResolve({ ...base, action, tracker_id: candidate.tracker_id });
+  };
   return (
     <article className="mail-review-card" aria-busy={saving}>
       <div className="mail-review-heading">
@@ -151,31 +212,29 @@ function ReviewItem({
               disabled={busy}
               itemToStringLabel={candidateLabel}
               isItemEqualToValue={(entry, value) =>
-                entry.tracker_id === value.tracker_id
+                candidateKey(entry) === candidateKey(value)
               }
               filter={(entry, query) =>
                 searchText(candidateLabel(entry)).includes(searchText(query))
               }
-              onValueChange={(entry) =>
-                setSelected(entry ? String(entry.tracker_id) : '')
-              }
+              onValueChange={selectCandidate}
               onInputValueChange={(value, details) => {
                 setInputValue(value);
                 // Typing is never an exact selection, even after a prior choice.
                 if (details.reason === 'input-change') setSelected('');
               }}
             >
-              <label htmlFor={inputId}>연결할 지원 기록</label>
+              <label htmlFor={inputId}>연결할 회사·지원 기록</label>
               <Combobox.InputGroup className="mail-review-input-group">
                 <Search size={16} aria-hidden="true" />
                 <Combobox.Input
                   id={inputId}
                   placeholder="회사명·직무로 검색 후 선택"
                 />
-                <Combobox.Clear aria-label="지원 기록 선택 지우기">
+                <Combobox.Clear aria-label="회사·지원 기록 선택 지우기">
                   <X size={16} aria-hidden="true" />
                 </Combobox.Clear>
-                <Combobox.Trigger aria-label="지원 기록 목록 열기">
+                <Combobox.Trigger aria-label="회사·지원 기록 목록 열기">
                   <ChevronDown size={16} aria-hidden="true" />
                 </Combobox.Trigger>
               </Combobox.InputGroup>
@@ -186,22 +245,20 @@ function ReviewItem({
                 >
                   <Combobox.Popup className="mail-review-popup">
                     <Combobox.Empty className="mail-review-search-empty">
-                      일치하는 지원 기록이 없습니다. 회사명이나 직무를 바꿔
+                      일치하는 회사·지원 기록이 없습니다. 회사명이나 직무를 바꿔
                       검색해 주세요.
                     </Combobox.Empty>
                     <Combobox.List className="mail-review-options">
                       {(entry: MailReviewCandidate) => (
                         <Combobox.Item
-                          key={entry.tracker_id}
+                          key={candidateKey(entry)}
                           value={entry}
                           className="mail-review-option"
                         >
                           <div>
                             <strong>{entry.company}</strong>
                             <span>{entry.role}</span>
-                            <small>
-                              {candidateStatus[entry.status] || entry.status}
-                            </small>
+                            <small>{candidateDescription(entry)}</small>
                           </div>
                           <Combobox.ItemIndicator>
                             <Check size={16} aria-hidden="true" />
@@ -216,18 +273,67 @@ function ReviewItem({
           </div>
         ) : (
           <p className="mail-review-no-candidate">
-            연결할 지원 기록을 찾지 못했습니다. 원본 메일을 확인해 주세요.
+            연결할 회사·지원 기록을 찾지 못했습니다. 원본 메일을 확인해 주세요.
           </p>
         )}
+        {isMailCompany && candidate && (
+          <div className="mail-review-registration">
+            <p className="mail-review-selection-status">
+              {candidate.company} · {candidateStatus.Unregistered}
+            </p>
+            <p id={`${inputId}-registration-help`} className="mail-review-help">
+              회사 언급만으로 지원 상태를 확정하지 않습니다. 실제 지원한 직무와
+              날짜를 확인한 뒤 등록해 주세요.
+            </p>
+            <div className="mail-review-registration-fields">
+              <label>
+                <span>실제 지원한 직무</span>
+                <input
+                  type="text"
+                  value={registrationRole}
+                  onChange={(event) => setRegistrationRole(event.target.value)}
+                  placeholder="지원한 직무를 입력하세요"
+                  maxLength={400}
+                  disabled={busy}
+                  required
+                  aria-describedby={`${inputId}-registration-help`}
+                />
+              </label>
+              <label>
+                <span>지원일</span>
+                <input
+                  type="date"
+                  value={applicationDate}
+                  onChange={(event) => setApplicationDate(event.target.value)}
+                  max={today}
+                  disabled={busy}
+                  required
+                  aria-describedby={`${inputId}-registration-help`}
+                />
+              </label>
+            </div>
+          </div>
+        )}
         <div className="mail-review-buttons">
-          <Button
-            variant="outline"
-            disabled={busy || !candidate}
-            onClick={() => resolve('link')}
-          >
-            {saving && <RefreshCw size={14} className="spin" />}
-            지원 기록에 연결
-          </Button>
+          {isMailCompany ? (
+            <Button
+              variant="outline"
+              disabled={busy || !canRegister}
+              onClick={() => resolve('register')}
+            >
+              {saving && <RefreshCw size={14} className="spin" />}
+              지원 완료로 등록하고 연결
+            </Button>
+          ) : (
+            <Button
+              variant="outline"
+              disabled={busy || candidate?.tracker_id == null}
+              onClick={() => resolve('link')}
+            >
+              {saving && <RefreshCw size={14} className="spin" />}
+              지원 기록에 연결
+            </Button>
+          )}
           <Button
             variant="ghost"
             disabled={busy}
@@ -237,9 +343,16 @@ function ReviewItem({
           </Button>
         </div>
       </div>
+      {candidate && !isMailCompany && (
+        <p className="mail-review-selection-status">
+          {candidate.company} · {candidate.role} · 현재 상태:{' '}
+          {candidateStatus[candidate.status] || candidate.status}
+        </p>
+      )}
       <p className="mail-review-reason">
-        직접 연결하면 메일의 분류에 따라 지원 상태도 반영됩니다. 연결 전에 원문과
-        분류를 확인해 주세요.
+        {isMailCompany
+          ? '등록 버튼을 누르면 지원 완료 기록을 만들고 이 메일을 근거로 연결합니다. 메일에 적힌 전형 결과로 새 기록의 상태를 바꾸지는 않습니다.'
+          : '기존 지원 기록에 직접 연결하면 메일의 분류에 따라 지원 상태도 반영됩니다. 연결 전에 원문과 분류를 확인해 주세요.'}
       </p>
     </article>
   );
@@ -327,6 +440,11 @@ export function MailReviewPanel({
           확정하지 않습니다.
         </p>
       </div>
+      <p className="mail-review-candidate-guide">
+        선택 목록에는 기존 지원 기록과 메일에서 확인한 회사가 함께 표시됩니다.
+        지원 미등록 회사는 실제 지원한 직무와 날짜를 확인한 뒤 지원 완료로
+        등록할 수 있습니다.
+      </p>
       {(error || resolutionError) && (
         <div className="alert error-alert" role="alert">
           <span>{resolutionError || error}</span>

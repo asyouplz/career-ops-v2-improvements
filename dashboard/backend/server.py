@@ -845,7 +845,7 @@ class Store:
             self.run_node(['tracker.mjs', 'sync'])
             return matches[0]
 
-    def _decide_legacy(self, body, restore_metadata=None, restore_canonical_status=None, *, before=None, render_dashboard=True):
+    def _decide_legacy(self, body, restore_metadata=None, restore_canonical_status=None, *, before=None, render_dashboard=True, application_date=None):
         status, ident = body.get('status'), body.get('id')
         if status not in {'pending', 'excluded', 'applied', 'new'} or not isinstance(ident, str) or not ident or len(ident) > 256:
             raise APIError(400, 'invalid_decision', '공고와 변경할 상태를 확인해 주세요.')
@@ -911,7 +911,7 @@ class Store:
                 elif status == 'applied':
                     if row is None:
                         committed = True  # A failed CLI may still have committed its canonical write.
-                        row = self.add_applied(job, note, rows)
+                        row = self.add_canonical_record(job, note, rows, 'Applied', application_date) if application_date else self.add_applied(job, note, rows)
                     elif row['status'] not in APPLICATION:
                         committed = True
                         row = self.set_canonical(row, 'Applied', canonical_note)
@@ -991,6 +991,7 @@ class Store:
         from mail_store import explicit_company_aliases
         with self.lock():
             ledger, data, rows = self.mail_ledger(), self.decision_data(), self.tracker_rows()
+            mail_companies = self.mail_company_candidates(ledger, rows)
             items = []
             for event in self.current_review_events(ledger):
                 decision = next((d for d in data['decisions'].values() if d.get('mail_event_id') == event['event_id']), None)
@@ -1001,19 +1002,156 @@ class Store:
                     same_role = normalize(event.get('role')) == normalize(row['role'])
                     mentioned = normalize(row['company']) in normalize(event.get('role', '') + ' ' + event.get('evidence_text', ''))
                     return (not same_company, not mentioned, not same_role, -int(row['num']))
-                candidates = [{'tracker_id': r['num'], 'company': r['company'], 'role': r['role'], 'status': r['status']} for r in sorted(rows, key=rank)]
-                revision = hashlib.sha256(json.dumps({'event': event, 'decision': decision, 'rows': [(r['num'], self.row_revision(r)) for r in rows]}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                candidates = [{'candidate_id': 'tracker:' + str(r['num']), 'kind': 'application', 'tracker_id': r['num'], 'company': r['company'], 'role': r['role'], 'status': r['status']} for r in sorted(rows, key=rank)]
+                candidates += sorted(mail_companies, key=lambda c: (not bool(names & explicit_company_aliases(c['company'])), normalize(c['role']) != normalize(event.get('role')), normalize(c['company']), normalize(c['role'])))
+                revision = hashlib.sha256(json.dumps({'event': event, 'decision': decision, 'rows': [(r['num'], self.row_revision(r)) for r in rows], 'candidates': candidates}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
                 items.append({'event_id': event['event_id'], 'company': event['company'], 'role': event['role'], 'kind': event['kind'], 'coffee_chat_stage': event.get('coffee_chat_stage'), 'event_at': event['event_at'], 'evidence': clean(event.get('evidence_text'), 2000), 'mail_url': safe_url(event.get('mail_url')), 'reason': clean(event.get('identity_note') or event.get('reason'), 1000), 'revision': revision, 'candidates': candidates})
             items.sort(key=lambda item: (item['event_at'], item['event_id']), reverse=True)
             return {'items': items, 'count': len(items)}
 
+    def mail_company_candidates(self, ledger, rows):
+        """A named mail company is selectable before it has an application row."""
+        from mail_store import normalized_company_name
+        inactive = {'superseded', 'classification_retracted', 'review_dismissed', 'review_resolution_preserved', 'error', 'prepared'}
+        unknown = {'', '회사', '회사 확인 필요', '회사명 확인 필요', '기업 확인 필요', '미확인', '미공개', 'unknown', '리멤버', '리멤버 리서치', '원티드', '사람인', '잡코리아', '유니코써치', '프로써치코리아', '맨파워써치', '헤딩써치', '엔터웨이파트너스', '투비파트너즈'}
+        registered = {(normalized_company_name(r['company']), normalize(r['role'])) for r in rows}
+        registered_ids = {str(r['num']) for r in rows}
+        grouped = {}
+        for event in ledger['events'].values():
+            company, role = clean(event.get('company'), 200), clean(event.get('role'), 400)
+            name = normalized_company_name(company)
+            if (str(event.get('tracker_id')) in registered_ids or event.get('outcome') in inactive or (event.get('review_resolution') or {}).get('action') == 'dismiss'
+                    or name in unknown or re.search(r'미확인|미공개|확인\s*필요|회사\s*미상|채용회사|@', company)):
+                continue
+            identity = (name, normalize(role))
+            if identity in registered:
+                continue
+            key = 'mail-company:' + hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()[:24]
+            prior = grouped.get(key)
+            if prior is None or (event.get('event_at', ''), event['event_id']) > (prior.get('event_at', ''), prior['event_id']):
+                grouped[key] = event
+        return [{'candidate_id': key, 'kind': 'mail_company', 'source_event_id': e['event_id'], 'company': e['company'], 'role': e.get('role') or '직무 확인 필요', 'status': 'Unregistered', 'candidate_revision': hashlib.sha256(json.dumps(e, ensure_ascii=False, sort_keys=True).encode()).hexdigest()} for key, e in grouped.items()]
+
+    def register_mail_application(self, body, item=None):
+        """Explicit user registration; past mail is attached without replaying its status."""
+        from mail_store import ingest, normalized_company_name, backup_mail_data, classification_fingerprint
+        fields = ('event_id', 'expected_revision', 'candidate_id', 'role', 'application_date')
+        request = {key: body.get(key) for key in fields}
+        if any(not isinstance(value, str) or not value.strip() or len(value) > 500 for value in request.values()):
+            raise APIError(400, 'invalid_registration', '회사, 실제 지원 직무와 지원일을 확인해 주세요.')
+        role = request['role'].strip()
+        if len(role) > 400 or re.search(r'[\r\n\t|\x00-\x1f]|직무\s*확인\s*필요', role):
+            raise APIError(400, 'invalid_registration_role', '실제로 지원한 직무를 입력해 주세요.')
+        try:
+            date = dt.date.fromisoformat(request['application_date'])
+            today = dt.datetime.now(dt.timezone.utc).astimezone(dt.timezone(dt.timedelta(hours=9))).date()
+            if date.isoformat() != request['application_date'] or date > today:
+                raise ValueError()
+        except ValueError:
+            raise APIError(400, 'invalid_registration_date', '오늘까지의 실제 지원일을 입력해 주세요.')
+        request_id = hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        path = self.c.data / 'dashboard-mail-registrations.json'
+        receipts = read_json(path, {'version': 1, 'entries': {}})
+        if not isinstance(receipts, dict) or receipts.get('version') != 1 or not isinstance(receipts.get('entries'), dict):
+            raise APIError(503, 'registration_journal_invalid', '지원 등록 처리 이력을 확인해야 합니다.')
+        receipt = receipts['entries'].get(request_id)
+        if receipt and receipt.get('completed_at'):
+            return {'ok': True, 'unchanged': True, 'dashboard': self.dashboard()}
+        ledger, rows = self.mail_ledger(), self.tracker_rows()
+        if not receipt:
+            if not item or item['revision'] != request['expected_revision']:
+                raise APIError(409, 'review_changed', '회사 또는 지원 기록이 변경되었습니다. 목록을 새로 확인해 주세요.')
+            candidate = next((c for c in item['candidates'] if c['candidate_id'] == request['candidate_id'] and c['kind'] == 'mail_company'), None)
+            if not candidate:
+                raise APIError(400, 'registration_company_missing', '메일에서 확인된 회사를 선택해 주세요.')
+            source = ledger['events'][candidate['source_event_id']]
+            company = candidate['company']
+            signature = (normalized_company_name(company), normalize(role))
+            if any((normalized_company_name(r['company']), normalize(r['role'])) == signature for r in rows):
+                raise APIError(409, 'application_already_exists', '같은 회사·직무의 지원 기록이 있습니다. 기존 기록을 선택해 연결해 주세요.')
+            ident = 'mail-registration-' + hashlib.sha256(json.dumps(signature, ensure_ascii=False).encode()).hexdigest()[:24]
+            job = public_job({'id': ident, 'company': company, 'title': role, 'url': source.get('job_url') or '', 'site': source.get('source_name'), 'date': date.isoformat()})
+            if self.matched_row(job, rows):
+                raise APIError(409, 'application_already_exists', '해당 공고의 지원 기록이 있습니다. 기존 기록을 선택해 연결해 주세요.')
+            saved_decisions = self.decision_data()['decisions']
+            _, previous = self.matching_decision(job, saved_decisions)
+            manually_classified = any(d.get('origin') == 'manual' and normalized_company_name((d.get('job') or {}).get('company')) == signature[0] and normalize((d.get('job') or {}).get('title')) == signature[1] for d in saved_decisions.values())
+            if manually_classified or (previous and previous.get('origin') == 'manual'):
+                raise APIError(409, 'manual_state_preserved', '이미 수기로 분류한 기록입니다. 기존 기록에서 지원 여부를 확인해 주세요.')
+            current = ledger['events'][request['event_id']]
+            related = {current['event_id'], source['event_id']}
+            # A conversation may cover several employers; require full identity as well.
+            for anchor in (current, source):
+                if normalized_company_name(anchor.get('company')) != normalized_company_name(company) or normalize(anchor.get('role')) != normalize(source.get('role')):
+                    continue
+                for e in ledger['events'].values():
+                    if (e.get('thread_id') == anchor.get('thread_id') and normalized_company_name(e.get('company')) == normalized_company_name(anchor.get('company'))
+                            and normalize(e.get('role')) == normalize(anchor.get('role')) and e.get('needs_review') and not e.get('review_resolution')
+                            and e.get('outcome') not in {'superseded', 'classification_retracted', 'review_dismissed', 'review_resolution_preserved'}):
+                        related.add(e['event_id'])
+            receipt = {'request': request, 'job': job, 'created_at': now(), 'event_fingerprints': {ident: classification_fingerprint(ledger['events'][ident]) for ident in related}}
+            receipts['entries'][request_id] = receipt
+            backup_mail_data(self, 'register-' + request_id)
+            atomic_json(path, receipts)
+        job = receipt['job']
+        for ident, fingerprint in receipt['event_fingerprints'].items():
+            event = ledger['events'].get(ident)
+            already_linked = event and receipt.get('tracker_id') is not None and str(event.get('tracker_id')) == str(receipt['tracker_id']) and event.get('outcome') == 'history_only' and not event.get('needs_review')
+            if not event or (not already_linked and classification_fingerprint(event) != fingerprint):
+                raise APIError(409, 'review_changed', '등록 중 메일 판단이 변경되었습니다. 기존 지원 상태를 유지했습니다.', partial_commit=bool(receipt.get('tracker_id')))
+        registration_started = False
+        try:
+            existing = [r for r in rows if 'dashboard-id:' + job['id'] in r.get('notes', '')]
+            if len(existing) > 1:
+                raise APIError(409, 'ambiguous_application_merge', '같은 등록의 지원 기록이 여러 개입니다. 목록을 확인해 주세요.')
+            if existing:
+                registration_started = True
+                row = existing[0]
+                journal = read_json(self.c.data / 'dashboard-write-journal.json', {})
+                if journal:
+                    if journal.get('decision', {}).get('id') != job['id'] or row['status'] != 'Applied':
+                        raise APIError(409, 'unfinished_change', '이전 등록의 저장 완료 여부를 확인해야 합니다. 현재 지원 상태를 유지했습니다.', partial_commit=True)
+                    # Finish the existing decision/protection journal without adding a row.
+                    before = self.snapshot()
+                    before[2][3].append({**job, 'tracker_id': row['num']})
+                    self._decide_legacy({'id': job['id'], 'status': 'applied', 'note': journal['decision'].get('note', '')}, before=before, render_dashboard=False, application_date=request['application_date'])
+            else:
+                if any(normalized_company_name(r['company']) == normalized_company_name(job['company']) and normalize(r['role']) == normalize(job['title']) for r in rows):
+                    raise APIError(409, 'application_already_exists', '같은 회사·직무가 이미 등록되었습니다. 기존 지원 기록을 확인해 주세요.')
+                before = self.snapshot()
+                before[2][3].append(job)
+                registration_started = True
+                result = self._decide_legacy({'id': job['id'], 'status': 'applied', 'note': '사용자가 메일을 확인하고 지원 완료로 등록; 지원일 ' + request['application_date']}, before=before, render_dashboard=False, application_date=request['application_date'])
+                row = next(r for r in self.tracker_rows() if str(r['num']) == str(result['decision']['tracker_id']))
+            receipt['tracker_id'] = row['num']
+            atomic_json(path, receipts)
+            events = []
+            for ident in receipt['event_fingerprints']:
+                event = copy.deepcopy(ledger['events'][ident])
+                event.update(tracker_id=str(row['num']), apply=False, needs_review=False, identity_source='operator_reviewed', identity_evidence='사용자가 선택한 회사·직무로 지원 완료를 등록했습니다. 기존 메일은 원문 분류와 날짜를 보존해 참고 이력으로 연결합니다.', review_resolution={'action': 'confirm', 'at': receipt['created_at']})
+                events.append(event)
+            summary = ingest(self, {'version': 1, 'run_id': 'register-links-' + request_id, 'complete': True, 'events': events, 'errors': []}, True)
+            if not summary.get('ok') or summary.get('errors') or summary.get('applied_count'):
+                raise APIError(503, 'registration_link_failed', '지원 기록의 메일 연결을 마치지 못했습니다. 같은 등록을 다시 요청해 주세요.', partial_commit=True)
+            receipt['completed_at'] = now()
+            atomic_json(path, receipts)
+            return {'ok': True, 'dashboard': self.dashboard()}
+        except APIError as error:
+            if receipt.get('tracker_id'):
+                error.details['partial_commit'] = True
+            raise
+        except OSError:
+            raise APIError(503, 'registration_save_failed', '지원 등록의 저장을 마치지 못했습니다. 같은 등록을 다시 요청하면 저장된 기록에서 이어서 처리합니다.', partial_commit=registration_started)
+
     def resolve_mail_review(self, body):
         from mail_store import ingest, backup_mail_data, CANONICAL as MAIL_CANONICAL, timestamp
         event_id, action = body.get('event_id'), body.get('action')
-        if not isinstance(event_id, str) or len(event_id) > 500 or action not in {'link', 'dismiss'}:
+        if not isinstance(event_id, str) or len(event_id) > 500 or action not in {'link', 'dismiss', 'register'}:
             raise APIError(400, 'invalid_review', '처리할 메일과 확인 방법을 선택해 주세요.')
         with self.lock():
             item = next((v for v in self.mail_review()['items'] if v['event_id'] == event_id), None)
+            if action == 'register':
+                return self.register_mail_application(body, item)
             if not item:
                 raise APIError(409, 'review_changed', '이미 처리되었거나 분류가 변경된 메일입니다. 목록을 새로 확인해 주세요.')
             if body.get('expected_revision') != item['revision']:

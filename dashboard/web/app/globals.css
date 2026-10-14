@@ -640,6 +640,12 @@ h2 {
   display: grid;
   gap: var(--sp-4);
 }
+.mail-review-candidate-guide {
+  margin: 0 0 var(--sp-4);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+}
 .mail-review-company {
   min-width: 0;
   border: 1px solid var(--line);
@@ -895,8 +901,66 @@ h2 {
   flex-wrap: wrap;
   gap: var(--sp-2);
 }
+.mail-review-registration {
+  flex-basis: 100%;
+  min-width: 0;
+  padding: var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-inset);
+}
+.mail-review-selection-status {
+  margin: var(--sp-3) 0 0;
+  color: var(--text-body);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.mail-review-registration .mail-review-selection-status {
+  margin-top: 0;
+}
+.mail-review-help {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+}
+.mail-review-registration-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, 210px);
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+}
+.mail-review-registration-fields label {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-2);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+.mail-review-registration-fields input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--tap-touch);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-card);
+  color: var(--text-body);
+  font: inherit;
+  font-size: var(--fs-sm);
+  box-sizing: border-box;
+}
+.mail-review-registration-fields input:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.mail-review-registration-fields input:disabled {
+  opacity: 0.55;
+}
 .mail-review-buttons button {
   min-height: var(--tap-touch);
+  white-space: normal;
 }
 .mail-review-no-candidate {
   flex: 1 1 260px;
@@ -914,6 +978,9 @@ h2 {
 }
 
 @media (max-width: 600px) {
+  .mail-review-registration-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .mail-review-company-summary {
     position: relative;
     flex-wrap: wrap;

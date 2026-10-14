@@ -110,7 +110,10 @@ export type Api = (
   body?: unknown,
 ) => Promise<Record<string, unknown>>;
 export type MailReviewCandidate = {
-  tracker_id: number | string;
+  candidate_id: string;
+  kind: 'application' | 'mail_company';
+  tracker_id?: number | string;
+  source_event_id?: string;
   company: string;
   role: string;
   status: string;
@@ -128,12 +131,21 @@ export type MailReviewItem = {
   revision: string;
   candidates: MailReviewCandidate[];
 };
-export type MailReviewResolution = {
+type MailReviewResolutionBase = {
   event_id: string;
   expected_revision: string;
-  action: 'link' | 'dismiss';
-  tracker_id?: number | string;
 };
+export type MailReviewResolution = MailReviewResolutionBase &
+  (
+    | { action: 'link'; tracker_id: number | string }
+    | { action: 'dismiss' }
+    | {
+        action: 'register';
+        candidate_id: string;
+        role: string;
+        application_date: string;
+      }
+  );
 export const moveNames: Record<MoveStatus, string> = {
   new: '추천 공고',
   pending: '지원보류',
