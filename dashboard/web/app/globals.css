@@ -713,11 +713,14 @@ h2 {
   color: var(--text-muted);
   font-size: var(--fs-xs);
 }
-.mail-review-select select {
+.mail-review-input-group {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
   width: 100%;
   min-width: 0;
   min-height: var(--tap-touch);
-  padding: var(--sp-2) var(--sp-3);
+  padding: 0 var(--sp-2) 0 var(--sp-3);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
   background: var(--surface-card);
@@ -725,6 +728,98 @@ h2 {
   font: inherit;
   font-size: var(--fs-sm);
   text-overflow: ellipsis;
+}
+.mail-review-input-group:focus-within {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.mail-review-input-group[data-disabled] {
+  opacity: 0.55;
+}
+.mail-review-input-group > svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.mail-review-input-group input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--tap-touch);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+.mail-review-input-group input:focus-visible {
+  outline: none;
+}
+.mail-review-input-group button {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: var(--tap-touch);
+  min-height: var(--tap-touch);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+}
+.mail-review-input-group button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+.mail-review-positioner {
+  z-index: 80;
+  width: var(--anchor-width);
+  max-width: calc(100vw - 32px);
+}
+.mail-review-popup {
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-card);
+  color: var(--text-body);
+  box-shadow: var(--shadow-lg);
+}
+.mail-review-options {
+  max-height: min(320px, calc(var(--available-height) - 2px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-1);
+}
+.mail-review-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: var(--tap-touch);
+  padding: var(--sp-3);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  font-size: var(--fs-sm);
+}
+.mail-review-option[data-highlighted] {
+  background: var(--surface-accent);
+}
+.mail-review-option > div {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mail-review-option strong {
+  color: var(--text-strong);
+}
+.mail-review-option small,
+.mail-review-search-empty {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+.mail-review-search-empty {
+  padding: var(--sp-4);
+  line-height: 1.65;
+}
+.mail-review-search-empty:empty {
+  padding: 0;
 }
 .mail-review-buttons {
   display: flex;

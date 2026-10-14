@@ -1,9 +1,18 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Check, RefreshCw } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import {
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
+import { Combobox } from '@base-ui/react/combobox';
 import { Button } from '@/components/ui/button';
 import type {
   Api,
+  MailReviewCandidate,
   MailReviewItem,
   MailReviewResolution,
 } from './dashboard-types';
@@ -29,7 +38,12 @@ const candidateStatus: Record<string, string> = {
   Rejected: '불합격',
   Discarded: '종료·철회',
   Evaluated: '검토 대기',
+  SKIP: '지원 제외',
 };
+const candidateLabel = (entry: MailReviewCandidate) =>
+  `${entry.company} · ${entry.role} · ${candidateStatus[entry.status] || entry.status}`;
+const searchText = (value: string) =>
+  value.normalize('NFKC').toLocaleLowerCase('ko-KR').replace(/\s+/g, '');
 
 function ReviewItem({
   item,
@@ -44,6 +58,8 @@ function ReviewItem({
 }) {
   // Always require the user to select an exact record, including a sole candidate.
   const [selected, setSelected] = useState('');
+  const [inputValue, setInputValue] = useState('');
+  const inputId = useId();
   const candidate = item.candidates.find(
     (entry) => String(entry.tracker_id) === selected,
   );
@@ -79,22 +95,77 @@ function ReviewItem({
       {item.evidence && <blockquote>{item.evidence}</blockquote>}
       <div className="mail-review-actions">
         {item.candidates.length > 0 ? (
-          <label className="mail-review-select">
-            <span>연결할 지원 기록</span>
-            <select
-              value={selected}
+          <div className="mail-review-select">
+            <Combobox.Root
+              items={item.candidates}
+              value={candidate || null}
+              inputValue={inputValue}
               disabled={busy}
-              onChange={(event) => setSelected(event.target.value)}
+              itemToStringLabel={candidateLabel}
+              isItemEqualToValue={(entry, value) =>
+                entry.tracker_id === value.tracker_id
+              }
+              filter={(entry, query) =>
+                searchText(candidateLabel(entry)).includes(searchText(query))
+              }
+              onValueChange={(entry) =>
+                setSelected(entry ? String(entry.tracker_id) : '')
+              }
+              onInputValueChange={(value, details) => {
+                setInputValue(value);
+                // Typing is never an exact selection, even after a prior choice.
+                if (details.reason === 'input-change') setSelected('');
+              }}
             >
-              <option value="">지원 기록을 선택하세요</option>
-              {item.candidates.map((entry) => (
-                <option key={entry.tracker_id} value={String(entry.tracker_id)}>
-                  {entry.company} · {entry.role} ·{' '}
-                  {candidateStatus[entry.status] || entry.status}
-                </option>
-              ))}
-            </select>
-          </label>
+              <label htmlFor={inputId}>연결할 지원 기록</label>
+              <Combobox.InputGroup className="mail-review-input-group">
+                <Search size={16} aria-hidden="true" />
+                <Combobox.Input
+                  id={inputId}
+                  placeholder="회사명·직무로 검색 후 선택"
+                />
+                <Combobox.Clear aria-label="지원 기록 선택 지우기">
+                  <X size={16} aria-hidden="true" />
+                </Combobox.Clear>
+                <Combobox.Trigger aria-label="지원 기록 목록 열기">
+                  <ChevronDown size={16} aria-hidden="true" />
+                </Combobox.Trigger>
+              </Combobox.InputGroup>
+              <Combobox.Portal>
+                <Combobox.Positioner
+                  className="mail-review-positioner"
+                  sideOffset={6}
+                >
+                  <Combobox.Popup className="mail-review-popup">
+                    <Combobox.Empty className="mail-review-search-empty">
+                      일치하는 지원 기록이 없습니다. 회사명이나 직무를 바꿔
+                      검색해 주세요.
+                    </Combobox.Empty>
+                    <Combobox.List className="mail-review-options">
+                      {(entry: MailReviewCandidate) => (
+                        <Combobox.Item
+                          key={entry.tracker_id}
+                          value={entry}
+                          className="mail-review-option"
+                        >
+                          <div>
+                            <strong>{entry.company}</strong>
+                            <span>{entry.role}</span>
+                            <small>
+                              {candidateStatus[entry.status] || entry.status}
+                            </small>
+                          </div>
+                          <Combobox.ItemIndicator>
+                            <Check size={16} aria-hidden="true" />
+                          </Combobox.ItemIndicator>
+                        </Combobox.Item>
+                      )}
+                    </Combobox.List>
+                  </Combobox.Popup>
+                </Combobox.Positioner>
+              </Combobox.Portal>
+            </Combobox.Root>
+          </div>
         ) : (
           <p className="mail-review-no-candidate">
             연결할 지원 기록을 찾지 못했습니다. 원본 메일을 확인해 주세요.
