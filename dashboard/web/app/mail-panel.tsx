@@ -656,11 +656,13 @@ export function JobHistory({
                         <strong>
                           {event.needs_review
                             ? '메일 연결·판단 확인 필요'
-                            : event.label ||
-                              labels[event.kind || ''] ||
-                              (event.source === 'mail'
-                                ? '메일 확인'
-                                : '상태 변경')}
+                            : event.outcome === 'history_only'
+                              ? '메일 근거 연결 · 현재 상태 유지'
+                              : event.label ||
+                                labels[event.kind || ''] ||
+                                (event.source === 'mail'
+                                  ? '메일 확인'
+                                  : '상태 변경')}
                         </strong>
                         {event.subject && (
                           <span className="history-subject">

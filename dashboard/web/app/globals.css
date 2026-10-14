@@ -640,6 +640,75 @@ h2 {
   display: grid;
   gap: var(--sp-4);
 }
+.mail-review-company {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface-card);
+}
+.mail-review-company-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-height: var(--tap-touch);
+  padding: var(--sp-4) var(--sp-5);
+  border-radius: inherit;
+  cursor: pointer;
+  list-style: none;
+}
+.mail-review-company-summary::-webkit-details-marker {
+  display: none;
+}
+.mail-review-company-summary:hover {
+  background: var(--surface-hover);
+}
+.mail-review-company-summary:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.mail-review-company-main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: var(--sp-1);
+}
+.mail-review-company-main strong {
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.mail-review-company-roles {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.mail-review-company-meta {
+  display: grid;
+  flex-shrink: 0;
+  gap: var(--sp-1);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  text-align: right;
+}
+.mail-review-company-summary > svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 0.2s;
+}
+.mail-review-company[open] > .mail-review-company-summary > svg {
+  transform: rotate(180deg);
+}
+.mail-review-company-items {
+  display: grid;
+  gap: var(--sp-3);
+  padding: 0 var(--sp-4) var(--sp-4);
+}
 .mail-review-card {
   min-width: 0;
   padding: var(--sp-5);
@@ -845,6 +914,30 @@ h2 {
 }
 
 @media (max-width: 600px) {
+  .mail-review-company-summary {
+    position: relative;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    padding: var(--sp-4);
+  }
+  .mail-review-company-main {
+    flex-basis: 100%;
+    padding-right: var(--sp-5);
+  }
+  .mail-review-company-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-3);
+    text-align: left;
+  }
+  .mail-review-company-summary > svg {
+    position: absolute;
+    top: var(--sp-4);
+    right: var(--sp-4);
+  }
+  .mail-review-company-items {
+    padding: 0 var(--sp-2) var(--sp-2);
+  }
   .mail-review-card {
     padding: var(--sp-4);
   }

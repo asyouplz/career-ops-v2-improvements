@@ -44,6 +44,54 @@ const candidateLabel = (entry: MailReviewCandidate) =>
   `${entry.company} · ${entry.role} · ${candidateStatus[entry.status] || entry.status}`;
 const searchText = (value: string) =>
   value.normalize('NFKC').toLocaleLowerCase('ko-KR').replace(/\s+/g, '');
+const unknownCompanyNames = new Set([
+  '',
+  '회사',
+  '회사확인필요',
+  '회사명확인필요',
+  '기업확인필요',
+  '기업명확인필요',
+  '확인필요',
+  '미확인',
+  '미확인회사',
+  '미확인기업',
+  '회사미상',
+  '기업미상',
+  '미상',
+  '미공개',
+  '비공개',
+  'unknown',
+]);
+type ReviewCompanyGroup = {
+  key: string;
+  company: string;
+  items: MailReviewItem[];
+};
+const eventTime = (item: MailReviewItem) => Date.parse(item.event_at) || 0;
+const groupByCompany = (items: MailReviewItem[]) => {
+  const groups = new Map<string, ReviewCompanyGroup>();
+  for (const item of items) {
+    const name = searchText(item.company || '');
+    // A generic label does not establish that two mails concern one company.
+    const key =
+      unknownCompanyNames.has(name) || /채용회사미(?:공개|확인)/.test(name)
+        ? `event:${item.event_id}`
+        : `company:${name}`;
+    const group = groups.get(key);
+    if (group) group.items.push(item);
+    else
+      groups.set(key, {
+        key,
+        company: item.company.trim() || '회사 확인 필요',
+        items: [item],
+      });
+  }
+  for (const group of groups.values())
+    group.items.sort((left, right) => eventTime(right) - eventTime(left));
+  return [...groups.values()].sort(
+    (left, right) => eventTime(right.items[0]) - eventTime(left.items[0]),
+  );
+};
 
 function ReviewItem({
   item,
@@ -189,6 +237,10 @@ function ReviewItem({
           </Button>
         </div>
       </div>
+      <p className="mail-review-reason">
+        직접 연결하면 메일의 분류에 따라 지원 상태도 반영됩니다. 연결 전에 원문과
+        분류를 확인해 주세요.
+      </p>
     </article>
   );
 }
@@ -264,13 +316,15 @@ export function MailReviewPanel({
       .toLocaleLowerCase()
       .includes(query.toLocaleLowerCase()),
   );
+  const groups = groupByCompany(filtered);
   return (
     <section className="mail-review-panel" aria-label="메일 확인 필요 목록">
       <div className="section-head">
         <h2>확인 필요</h2>
         <p className="mail-review-intro">
-          회사·직무와 메일 근거를 확인해 주세요. 선택한 지원 기록에 연결하면
-          메일에 따른 상태가 반영됩니다.
+          연결과 판단이 남은 메일을 회사별로 모았습니다. 항목을 열어 원문과 지원
+          기록을 확인한 뒤 판단해 주세요. 이 목록만으로 지원 여부나 전형 결과를
+          확정하지 않습니다.
         </p>
       </div>
       {(error || resolutionError) && (
@@ -295,15 +349,48 @@ export function MailReviewPanel({
         </output>
       )}
       <div className="mail-review-list">
-        {filtered.map((item) => (
-          <ReviewItem
-            key={`${item.event_id}:${item.revision}`}
-            item={item}
-            busy={busy || Boolean(savingId) || loading}
-            saving={savingId === item.event_id}
-            onResolve={(resolution) => void resolve(resolution)}
-          />
-        ))}
+        {groups.map((group) => {
+          const roles = [
+            ...new Set(
+              group.items.map((item) => item.role.trim() || '직무 확인 필요'),
+            ),
+          ];
+          const latest = group.items[0];
+          return (
+            <details className="mail-review-company" key={group.key}>
+              <summary className="mail-review-company-summary">
+                <span className="mail-review-company-main">
+                  <strong>{group.company}</strong>
+                  <span className="mail-review-company-roles">
+                    {roles.slice(0, 2).join(' · ')}
+                    {roles.length > 2 && ` 외 ${roles.length - 2}개 직무`}
+                  </span>
+                </span>
+                <span className="mail-review-company-meta">
+                  <span>확인할 메일 {group.items.length}건</span>
+                  <span>
+                    최근{' '}
+                    <time dateTime={latest.event_at}>
+                      {date(latest.event_at)}
+                    </time>
+                  </span>
+                </span>
+                <ChevronDown size={18} aria-hidden="true" />
+              </summary>
+              <div className="mail-review-company-items">
+                {group.items.map((item) => (
+                  <ReviewItem
+                    key={`${item.event_id}:${item.revision}`}
+                    item={item}
+                    busy={busy || Boolean(savingId) || loading}
+                    saving={savingId === item.event_id}
+                    onResolve={(resolution) => void resolve(resolution)}
+                  />
+                ))}
+              </div>
+            </details>
+          );
+        })}
       </div>
       {!loading && !error && !resolutionError && !filtered.length && (
         <div className="empty">
