@@ -32,10 +32,17 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 
-import type { Job, Archive, Dashboard, MoveStatus } from './dashboard-types';
+import type {
+  Job,
+  Archive,
+  Dashboard,
+  MoveStatus,
+  MailReviewResolution,
+} from './dashboard-types';
 import { isMovable, canMove, moveNames } from './dashboard-types';
 import { MovementProvider, DraggableCard } from './job-movement';
 import { MailSyncBar, JobHistory, HistoryButton } from './mail-panel';
+import { MailReviewPanel } from './review-panel';
 import { createRefreshQueue } from '@/lib/refresh-queue';
 
 type Session = { authenticated: boolean; csrf_token?: string };
@@ -151,14 +158,24 @@ const isNewJob = (job: Job, runAt?: string) => {
 };
 const siteColor = (id: string) => siteStyle[id]?.color || '#8896a8';
 const isActiveRecommendation = (job: Job) => !job.recommendation_reviewed;
+const applicationLabel = (job: Job) =>
+  (job.canonical_status === 'Applied' && job.application_stage_label) ||
+  job.canonical_status_label ||
+  (job.coffee_chat_stage === 'scheduled'
+    ? '커피챗 예정'
+    : job.coffee_chat_stage === 'accepted'
+      ? '커피챗 회신'
+      : '') ||
+  job.application_stage_label ||
+  stateName[job.canonical_status || ''] ||
+  job.canonical_status;
 const recommendationLabel = (job: Job) => {
   if (job.recommendation_unavailable) return '모집 상태 확인 필요';
   const decision = job.decision_status || job.movement_status;
   if (decision === 'excluded' || decision === 'pending')
     return stateName[decision];
   return (
-    job.application_stage_label ||
-    job.canonical_status_label ||
+    applicationLabel(job) ||
     stateName[job.canonical_status || decision || ''] ||
     '검토 완료'
   );
@@ -321,6 +338,46 @@ export default function Page() {
     refreshEpoch.current += 1;
     void refresh().catch(() => {});
   }, [refresh]);
+  const resolveMailReview = useCallback(
+    async (resolution: MailReviewResolution) => {
+      if (mutationActive.current || movementActive.current)
+        throw new Error('진행 중인 변경이 끝난 뒤 다시 시도해 주세요.');
+      mutationActive.current = true;
+      refreshEpoch.current += 1;
+      setLoading(false);
+      setBusy(true);
+      try {
+        const result = await api(
+          '/api/mail-review/resolve',
+          'POST',
+          resolution,
+        );
+        refreshEpoch.current += 1;
+        if (result.dashboard) acceptDashboard(result.dashboard as Dashboard);
+        else await refresh(true);
+        setNotice(
+          resolution.action === 'link'
+            ? '메일을 선택한 지원 기록에 연결했습니다.'
+            : '채용 기록이 아닌 메일로 분류했습니다.',
+        );
+      } catch (cause) {
+        if (
+          (cause as { status?: number }).status === 409 ||
+          (cause as { partial_commit?: boolean }).partial_commit
+        )
+          await refresh(true).catch(() => {});
+        throw cause;
+      } finally {
+        mutationActive.current = false;
+        setBusy(false);
+        if (deferredRefresh.current) {
+          deferredRefresh.current = false;
+          void refresh().catch(() => {});
+        }
+      }
+    },
+    [api, acceptDashboard, refresh],
+  );
   const onMovementActive = useCallback(
     (value: boolean) => {
       setDragging(value);
@@ -648,6 +705,9 @@ export default function Page() {
       .toLocaleLowerCase()
       .includes(query.toLocaleLowerCase());
   const applications = data?.applications || [];
+  const reviewCount = data
+    ? (data.stats.review ?? data.review?.length ?? 0)
+    : undefined;
   const active = applications.filter((j) =>
     activeStates.includes(j.canonical_status || ''),
   );
@@ -878,7 +938,22 @@ export default function Page() {
                 </button>
               </div>
             )}
-            <MailSyncBar api={api} onChanged={onMailChanged} />
+            <MailSyncBar
+              api={api}
+              onChanged={onMailChanged}
+              reviewCount={reviewCount}
+              onReview={() => {
+                selectView('review');
+                requestAnimationFrame(() => {
+                  document.getElementById('review-tab')?.focus();
+                  document.getElementById('review-tab')?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'nearest',
+                    inline: 'nearest',
+                  });
+                });
+              }}
+            />
             {(data?.warnings || []).map((w, i) => (
               <div key={i} className="alert">
                 <span>{w}</span>
@@ -914,6 +989,10 @@ export default function Page() {
                     <span className="tab-count">
                       {data?.excluded.total ?? '–'}
                     </span>
+                  </TabsTrigger>
+                  <TabsTrigger value="review" id="review-tab">
+                    확인 필요
+                    <span className="tab-count">{reviewCount ?? '–'}</span>
                   </TabsTrigger>
                 </TabsList>
                 <div className={`search${searchOpen || query ? ' open' : ''}`}>
@@ -1286,14 +1365,15 @@ export default function Page() {
                         {(j.note || j.notes) && (
                           <p className="record-note">{j.note || j.notes}</p>
                         )}
+                        {j.coffee_chat_note && (
+                          <p className="record-note">{j.coffee_chat_note}</p>
+                        )}
                       </div>
                       <div className="job-actions">
                         <span
                           className={`state-pill tone-${stageTone(j.canonical_status)}`}
                         >
-                          {j.application_stage_label ||
-                            stateName[j.canonical_status || ''] ||
-                            j.canonical_status}
+                          {applicationLabel(j)}
                         </span>
                         <VisitLink job={j} />
                         <button
@@ -1335,6 +1415,17 @@ export default function Page() {
                   지원 기록과 상태 변경은 현황 관리용입니다. 채용 사이트에 실제
                   지원서를 제출하지 않습니다.
                 </p>
+              </TabsContent>
+              <TabsContent value="review">
+                {tab === 'review' && (
+                  <MailReviewPanel
+                    api={api}
+                    query={query}
+                    revision={data?.updated_at}
+                    busy={busy}
+                    onResolve={resolveMailReview}
+                  />
+                )}
               </TabsContent>
               {(['pending', 'excluded'] as const).map((status) => (
                 <TabsContent key={status} value={status}>

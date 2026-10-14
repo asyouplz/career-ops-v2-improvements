@@ -546,12 +546,24 @@ h2 {
   overflow: hidden;
 }
 .sync-review {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
   padding: 0 var(--sp-2);
   border-radius: var(--r-xs);
   background: var(--warn-surface);
   color: var(--warn-text);
   font-size: var(--fs-xs);
   font-weight: 600;
+  cursor: pointer;
+}
+.sync-review:hover {
+  text-decoration: underline;
+}
+.sync-review:focus-visible {
+  outline: 2px solid var(--warn-text);
+  outline-offset: 3px;
 }
 .sync-actions {
   display: flex;
@@ -614,6 +626,146 @@ h2 {
 .sync-toggle svg,
 .more-button svg {
   transition: transform 0.2s;
+}
+
+/* Mail classification requiring a record choice, separate from saved jobs. */
+.mail-review-intro {
+  margin: 0;
+  max-width: 620px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+}
+.mail-review-list {
+  display: grid;
+  gap: var(--sp-4);
+}
+.mail-review-card {
+  min-width: 0;
+  padding: var(--sp-5);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface-card);
+}
+.mail-review-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+.mail-review-heading .review-badge {
+  flex-shrink: 0;
+}
+.mail-review-heading .job-title {
+  margin-top: var(--sp-1);
+  overflow-wrap: anywhere;
+}
+.mail-review-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+.mail-review-meta a {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-body);
+}
+.mail-review-meta a:hover {
+  text-decoration: underline;
+}
+.mail-review-reason {
+  margin: var(--sp-3) 0 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.mail-review-card blockquote {
+  margin: var(--sp-3) 0 0;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: var(--sp-3) var(--sp-4);
+  border-left: 2px solid var(--line-strong);
+  background: var(--surface-inset);
+  color: var(--text-body);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mail-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-3);
+  margin-top: var(--sp-4);
+}
+.mail-review-select {
+  display: flex;
+  flex: 1 1 260px;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-2);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+.mail-review-select select {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--tap-touch);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-card);
+  color: var(--text-body);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+}
+.mail-review-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.mail-review-buttons button {
+  min-height: var(--tap-touch);
+}
+.mail-review-no-candidate {
+  flex: 1 1 260px;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+}
+.mail-review-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+@media (max-width: 600px) {
+  .mail-review-card {
+    padding: var(--sp-4);
+  }
+  .mail-review-heading {
+    flex-wrap: wrap;
+  }
+  .mail-review-actions {
+    align-items: stretch;
+  }
+  .mail-review-select,
+  .mail-review-buttons {
+    flex-basis: 100%;
+  }
+  .mail-review-buttons button {
+    flex: 1;
+  }
 }
 
 /* ==========================================================================

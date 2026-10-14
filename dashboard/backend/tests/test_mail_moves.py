@@ -243,7 +243,7 @@ class FeatureTests(unittest.TestCase):
         result = mail_store.ingest(self.store, bundle(event()), True)
         self.assertEqual(result['applied_count'], 0)
         self.assertEqual(self.job()['movement_status'], 'excluded')
-        self.assertEqual(self.store.job_history('li_1')['events'][1]['outcome'], 'older_than_current_decision')
+        self.assertEqual(self.store.job_history('li_1')['events'][1]['outcome'], 'manual_state_preserved')
 
     def test_mail_evidence_invalidates_undo_even_if_status_is_preserved(self):
         result = self.move()
@@ -267,9 +267,9 @@ class FeatureTests(unittest.TestCase):
 
     def test_unconfirmed_new_application_is_reviewable_hold_not_application_lock(self):
         mail_store.ingest(self.store, bundle(event(kind='applied', needs_review=True)), True)
-        self.assertEqual(self.job()['movement_status'], 'pending')
-        self.assertTrue(self.job()['needs_review'])
-        self.assertTrue(self.job()['movable'])
+        self.assertEqual(self.store.mail_review()['count'], 1)
+        self.assertEqual(self.store.dashboard()['pending']['total'], 0)
+        self.assertTrue(self.store.decision_data()['decisions']['li_1']['needs_review'])
         self.assertFalse(self.store.rows)
 
     def test_sync_review_count_is_outstanding_after_duplicate_run(self):
@@ -387,7 +387,7 @@ class FeatureTests(unittest.TestCase):
         result = mail_store.ingest(self.store, bundle(event(kind='declined')), True)
         self.assertEqual(result['review_count'], 1)
         self.assertEqual(self.store.rows, [])
-        self.assertTrue(self.store.dashboard()['pending']['items'][0]['needs_review'])
+        self.assertEqual(self.store.mail_review()['count'], 1)
         self.assertEqual(self.store.dashboard()['stats']['recommended'], 2)
 
     def test_older_application_stage_does_not_regress_rejection(self):
