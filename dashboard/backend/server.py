@@ -35,7 +35,7 @@ import gmail_auth
 
 CANONICAL = ('Evaluated', 'Applied', 'Responded', 'Interview', 'Offer', 'Rejected', 'Discarded', 'SKIP', 'Hired')
 APPLICATION = {'Applied', 'Responded', 'Interview', 'Offer', 'Rejected', 'Hired'}
-STATUSES_KO = {'Evaluated': '검토 완료', 'Applied': '지원 완료', 'Responded': '기업 회신', 'Interview': '면접 진행', 'Offer': '오퍼 수령', 'Rejected': '불합격 / 전형 종료', 'Discarded': '마감 / 진행 종료', 'SKIP': '지원 제외', 'Hired': '입사 확정'}
+STATUSES_KO = {'Evaluated': '검토 완료', 'Applied': '지원 완료', 'Responded': '기업 회신', 'Interview': '면접 진행', 'Offer': '오퍼 수령', 'Rejected': '불합격', 'Discarded': '마감 / 진행 종료', 'SKIP': '지원 제외', 'Hired': '입사 확정'}
 SITES = {'wanted': '원티드', 'remember': '리멤버', 'saramin': '사람인', 'jobkorea': '잡코리아', 'jumpit': '점핏', 'linkedin': 'LinkedIn', 'jobplanet': '잡플래닛', 'direct': '기업 채용', 'greeting': '그리팅', 'ninehire': '나인하이어', 'headhunter_mail': '헤드헌터 메일', 'company_mail': '기업 채용 메일', 'unknown': '출처 확인 필요'}
 SITE_DOMAINS = {'wanted.co.kr': 'wanted', 'rememberapp.co.kr': 'remember', 'jumpit.co.kr': 'jumpit', 'jumpit.saramin.co.kr': 'jumpit', 'saramin.co.kr': 'saramin', 'jobkorea.co.kr': 'jobkorea', 'linkedin.com': 'linkedin', 'jobplanet.co.kr': 'jobplanet', 'greetinghr.com': 'greeting', 'ninehire.com': 'ninehire'}
 MAX_BODY = 8192
@@ -157,6 +157,11 @@ def _canonical_url(value):
     p = urlsplit(value)
     host = (p.hostname or '').lower().rstrip('.')
     path = re.sub('/+', '/', unquote(p.path)).rstrip('/') or '/'
+    if host == 'mail.google.com':
+        # Gmail's fragment identifies the conversation. Stripping it makes
+        # unrelated companies share one posting/evidence alias.
+        thread = re.search(r'(?:^|/)([a-fA-F0-9]{10,40})$', unquote(p.fragment))
+        return 'https://mail.google.com/mail/#all/' + thread.group(1).lower() if thread else ''
     pairs = dict(parse_qsl(p.query, keep_blank_values=True))
     if (host == 'saramin.co.kr' or host.endswith('.saramin.co.kr')) and pairs.get('rec_idx', '').isdigit():
         return 'https://www.saramin.co.kr/zf_user/jobs/relay/view?rec_idx=' + pairs['rec_idx']
@@ -188,6 +193,8 @@ def _alias_values(identifiers, values):
     for value in values:
         if not isinstance(value, str) or not value:
             continue
+        if value.startswith(('http:', 'https:')) and urlsplit(value).hostname == 'mail.google.com' and not canonical_url(value):
+            continue  # Drop old shared mailbox-root aliases already in storage.
         result.add(value)
         if value.startswith(('http:', 'https:')):
             result.add(canonical_url(value))
@@ -639,7 +646,7 @@ class Store:
                     jobs.append(restored)
                     current_aliases |= aliases(restored)
             applications = []
-            pending, excluded = [], []
+            pending, excluded, review = [], [], []
             used_tracker = set()
             withdrawn_rows = {str(d.get('tracker_id')) for d in decisions['decisions'].values() if d.get('withdrawn') and d.get('status') == 'excluded'}
             # Lifecycle remains canonical even when a historic dashboard click says applied.
@@ -649,10 +656,12 @@ class Store:
                     used_tracker.add(row['num'])
             sidecar_tracker = set()
             for key, d in decisions['decisions'].items():
-                if d['status'] == 'new':
+                if d['status'] == 'new' or d.get('review_dismissed') or d.get('superseded_by'):
                     continue
                 job = public_job(d.get('job') or {'id': key})
                 job.update(id=key, aliases=sorted(aliases(job) | aliases(d)), note=clean(d.get('note')), updated_at=d.get('updated_at', ''), decided_at=d.get('effective_at') or d.get('updated_at', ''), decision_status=d['status'])
+                if d.get('needs_review'):
+                    continue
                 row = self.matched_row(dict(job, tracker_id=d.get('tracker_id') or job.get('tracker_id')), rows)
                 if row:
                     job.update(tracker_id=row['num'], canonical_status=row['status'], canonical_status_label=STATUSES_KO[row['status']])
@@ -726,6 +735,13 @@ class Store:
                     group['jobs'].append(job)
             selection = self.recommendation_selection(groups, export, jobs, decisions['decisions'], rows, eligible, refill)
             pending.sort(key=lambda j: j.get('decided_at') or j.get('updated_at', ''), reverse=True)
+            # The ledger also contains unresolved evidence attached to an existing
+            # application, for which ingest deliberately leaves its decision alone.
+            for event in self.current_review_events():
+                item = public_job({'id': event.get('job_id') or event['event_id'], 'company': event['company'], 'title': event['role']})
+                item.update(mail_event_id=event['event_id'], needs_review=True, decided_at=event['event_at'], updated_at=event.get('imported_at', ''), decision_status='pending')
+                review.append(item)
+            review.sort(key=lambda j: j.get('decided_at') or j.get('updated_at', ''), reverse=True)
             excluded.sort(key=lambda j: j.get('decided_at') or j.get('date', ''), reverse=True)
             applications.sort(key=lambda j: j.get('date') or j.get('published_at') or j.get('updated_at', ''), reverse=True)
             source_run_at = export.get('source_run_at') or export.get('generated_at')
@@ -748,7 +764,9 @@ class Store:
             status_counts = {s: sum(x.get('canonical_status') == s for x in applications) for s in CANONICAL}
             result = {'generated_at': export.get('generated_at'), 'source_run_at': source_run_at, 'updated_at': decisions.get('updated_at', ''), 'served_at': now(), 'sites': list(groups.values()), 'recommendation_batch': selection, 'applications': applications, 'pending': {'items': pending[:5], 'total': len(pending), 'sources': archive_sources(pending)}, 'excluded': {'items': excluded[:5], 'total': len(excluded), 'sources': archive_sources(excluded)}, 'stats': {'recommended': sum(not j['recommendation_reviewed'] for g in groups.values() for j in g['jobs']), 'available': sum(g['total'] for g in groups.values()), 'applications': len(applications), 'pending': len(pending), 'excluded': len(excluded), 'application_statuses': status_counts}, 'canonical_statuses': [{'id': s, 'label': STATUSES_KO[s]} for s in CANONICAL], 'stale': stale, 'warnings': warnings}
             ledger = self.mail_ledger()
-            for category, items in [('new', [j for g in groups.values() for j in g['jobs']]), ('applied', applications), ('pending', pending), ('excluded', excluded)]:
+            result['review'] = review
+            result['stats']['review'] = len(review)
+            for category, items in [('new', [j for g in groups.values() for j in g['jobs']]), ('applied', applications), ('pending', pending), ('excluded', excluded), ('review', review)]:
                 for item in items:
                     self.decorate_job(item, item['decision_status'] if category == 'new' else category, decisions['decisions'], rows, ledger, export['jobs'])
                     if item.get('recommendation_unavailable'):
@@ -827,7 +845,7 @@ class Store:
             self.run_node(['tracker.mjs', 'sync'])
             return matches[0]
 
-    def _decide_legacy(self, body, restore_metadata=None, restore_canonical_status=None, *, before=None, render_dashboard=True):
+    def _decide_legacy(self, body, restore_metadata=None, restore_canonical_status=None, *, before=None, render_dashboard=True, application_date=None):
         status, ident = body.get('status'), body.get('id')
         if status not in {'pending', 'excluded', 'applied', 'new'} or not isinstance(ident, str) or not ident or len(ident) > 256:
             raise APIError(400, 'invalid_decision', '공고와 변경할 상태를 확인해 주세요.')
@@ -893,7 +911,7 @@ class Store:
                 elif status == 'applied':
                     if row is None:
                         committed = True  # A failed CLI may still have committed its canonical write.
-                        row = self.add_applied(job, note, rows)
+                        row = self.add_canonical_record(job, note, rows, 'Applied', application_date) if application_date else self.add_applied(job, note, rows)
                     elif row['status'] not in APPLICATION:
                         committed = True
                         row = self.set_canonical(row, 'Applied', canonical_note)
@@ -918,6 +936,7 @@ class Store:
                 data['decisions'][key] = record
                 data['updated_at'] = record['updated_at']
                 atomic_json(self.c.decisions, data)
+                self.record_manual_protection(row=row, key=key, decision=record, at=changed_at)
                 journal_path.unlink(missing_ok=True)
             except Exception as exc:
                 if isinstance(exc, APIError):
@@ -942,10 +961,253 @@ class Store:
             raise APIError(503, 'mail_ledger_invalid', '메일 처리 이력을 확인해야 합니다. 기존 기록을 보존했습니다.')
         return ledger
 
+    def record_manual_protection(self, row=None, key=None, decision=None, at=None):
+        """Keep observation time separate from the mail's historical event date."""
+        path = self.c.data / 'dashboard-manual-protection.json'
+        value = read_json(path, {'version': 1, 'rows': {}, 'decisions': {}})
+        if value.get('version') != 1 or not isinstance(value.get('rows'), dict) or not isinstance(value.get('decisions'), dict):
+            raise APIError(503, 'manual_protection_invalid', '수기 상태 보호 기록을 확인해야 합니다.')
+        at = at or now()
+        if row:
+            value['rows'][str(row['num'])] = {'status': row['status'], 'at': at, 'source': 'manual', 'withdrawn': row['status'] == 'Discarded'}
+        if key and decision:
+            value['decisions'][key] = {'status': decision['status'], 'at': at, 'source': 'manual', 'withdrawn': bool(decision.get('withdrawn')), 'aliases': sorted(aliases(decision) | aliases(decision.get('job', {})))}
+        value['updated_at'] = at
+        atomic_json(path, value)
+
+    def current_review_events(self, ledger=None):
+        """One current interpretation per application, including ledger-only conflicts."""
+        latest = {}
+        for event in (ledger or self.mail_ledger())['events'].values():
+            if event.get('outcome') in {'superseded', 'classification_retracted', 'review_dismissed', 'review_resolution_preserved'}:
+                continue
+            key = ('row', str(event['tracker_id'])) if event.get('tracker_id') is not None else ('job', event.get('job_id') or event['event_id'])
+            if key not in latest or (event.get('event_at', ''), event['event_id']) > (latest[key].get('event_at', ''), latest[key]['event_id']):
+                latest[key] = event
+        return [event for event in latest.values() if event.get('needs_review') and not event.get('review_resolution')]
+
+    def mail_review(self):
+        """Show the unresolved current interpretation, not every historical event."""
+        from mail_store import explicit_company_aliases
+        with self.lock():
+            ledger, data, rows = self.mail_ledger(), self.decision_data(), self.tracker_rows()
+            mail_companies = self.mail_company_candidates(ledger, rows)
+            items = []
+            for event in self.current_review_events(ledger):
+                decision = next((d for d in data['decisions'].values() if d.get('mail_event_id') == event['event_id']), None)
+                names = explicit_company_aliases(event.get('company', ''))
+                names.update(normalize(v) for v in event.get('company_aliases', []) if isinstance(v, str))
+                def rank(row):
+                    same_company = bool(names & explicit_company_aliases(row['company']))
+                    same_role = normalize(event.get('role')) == normalize(row['role'])
+                    mentioned = normalize(row['company']) in normalize(event.get('role', '') + ' ' + event.get('evidence_text', ''))
+                    return (not same_company, not mentioned, not same_role, -int(row['num']))
+                candidates = [{'candidate_id': 'tracker:' + str(r['num']), 'kind': 'application', 'tracker_id': r['num'], 'company': r['company'], 'role': r['role'], 'status': r['status']} for r in sorted(rows, key=rank)]
+                candidates += sorted(mail_companies, key=lambda c: (not bool(names & explicit_company_aliases(c['company'])), normalize(c['role']) != normalize(event.get('role')), normalize(c['company']), normalize(c['role'])))
+                revision = hashlib.sha256(json.dumps({'event': event, 'decision': decision, 'rows': [(r['num'], self.row_revision(r)) for r in rows], 'candidates': candidates}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                items.append({'event_id': event['event_id'], 'company': event['company'], 'role': event['role'], 'kind': event['kind'], 'coffee_chat_stage': event.get('coffee_chat_stage'), 'event_at': event['event_at'], 'evidence': clean(event.get('evidence_text'), 2000), 'mail_url': safe_url(event.get('mail_url')), 'reason': clean(event.get('identity_note') or event.get('reason'), 1000), 'revision': revision, 'candidates': candidates})
+            items.sort(key=lambda item: (item['event_at'], item['event_id']), reverse=True)
+            return {'items': items, 'count': len(items)}
+
+    def mail_company_candidates(self, ledger, rows):
+        """A named mail company is selectable before it has an application row."""
+        from mail_store import normalized_company_name
+        inactive = {'superseded', 'classification_retracted', 'review_dismissed', 'review_resolution_preserved', 'error', 'prepared'}
+        unknown = {'', '회사', '회사 확인 필요', '회사명 확인 필요', '기업 확인 필요', '미확인', '미공개', 'unknown', '리멤버', '리멤버 리서치', '원티드', '사람인', '잡코리아', '유니코써치', '프로써치코리아', '맨파워써치', '헤딩써치', '엔터웨이파트너스', '투비파트너즈'}
+        registered = {(normalized_company_name(r['company']), normalize(r['role'])) for r in rows}
+        registered_ids = {str(r['num']) for r in rows}
+        grouped = {}
+        for event in ledger['events'].values():
+            company, role = clean(event.get('company'), 200), clean(event.get('role'), 400)
+            name = normalized_company_name(company)
+            if (str(event.get('tracker_id')) in registered_ids or event.get('outcome') in inactive or (event.get('review_resolution') or {}).get('action') == 'dismiss'
+                    or name in unknown or re.search(r'미확인|미공개|확인\s*필요|회사\s*미상|채용회사|@', company)):
+                continue
+            identity = (name, normalize(role))
+            if identity in registered:
+                continue
+            key = 'mail-company:' + hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()[:24]
+            prior = grouped.get(key)
+            if prior is None or (event.get('event_at', ''), event['event_id']) > (prior.get('event_at', ''), prior['event_id']):
+                grouped[key] = event
+        return [{'candidate_id': key, 'kind': 'mail_company', 'source_event_id': e['event_id'], 'company': e['company'], 'role': e.get('role') or '직무 확인 필요', 'status': 'Unregistered', 'candidate_revision': hashlib.sha256(json.dumps(e, ensure_ascii=False, sort_keys=True).encode()).hexdigest()} for key, e in grouped.items()]
+
+    def register_mail_application(self, body, item=None):
+        """Explicit user registration; past mail is attached without replaying its status."""
+        from mail_store import ingest, normalized_company_name, backup_mail_data, classification_fingerprint
+        fields = ('event_id', 'expected_revision', 'candidate_id', 'role', 'application_date')
+        request = {key: body.get(key) for key in fields}
+        if any(not isinstance(value, str) or not value.strip() or len(value) > 500 for value in request.values()):
+            raise APIError(400, 'invalid_registration', '회사, 실제 지원 직무와 지원일을 확인해 주세요.')
+        role = request['role'].strip()
+        if len(role) > 400 or re.search(r'[\r\n\t|\x00-\x1f]|직무\s*확인\s*필요', role):
+            raise APIError(400, 'invalid_registration_role', '실제로 지원한 직무를 입력해 주세요.')
+        try:
+            date = dt.date.fromisoformat(request['application_date'])
+            today = dt.datetime.now(dt.timezone.utc).astimezone(dt.timezone(dt.timedelta(hours=9))).date()
+            if date.isoformat() != request['application_date'] or date > today:
+                raise ValueError()
+        except ValueError:
+            raise APIError(400, 'invalid_registration_date', '오늘까지의 실제 지원일을 입력해 주세요.')
+        request_id = hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        path = self.c.data / 'dashboard-mail-registrations.json'
+        receipts = read_json(path, {'version': 1, 'entries': {}})
+        if not isinstance(receipts, dict) or receipts.get('version') != 1 or not isinstance(receipts.get('entries'), dict):
+            raise APIError(503, 'registration_journal_invalid', '지원 등록 처리 이력을 확인해야 합니다.')
+        receipt = receipts['entries'].get(request_id)
+        if receipt and receipt.get('completed_at'):
+            return {'ok': True, 'unchanged': True, 'dashboard': self.dashboard()}
+        ledger, rows = self.mail_ledger(), self.tracker_rows()
+        if not receipt:
+            if not item or item['revision'] != request['expected_revision']:
+                raise APIError(409, 'review_changed', '회사 또는 지원 기록이 변경되었습니다. 목록을 새로 확인해 주세요.')
+            candidate = next((c for c in item['candidates'] if c['candidate_id'] == request['candidate_id'] and c['kind'] == 'mail_company'), None)
+            if not candidate:
+                raise APIError(400, 'registration_company_missing', '메일에서 확인된 회사를 선택해 주세요.')
+            source = ledger['events'][candidate['source_event_id']]
+            company = candidate['company']
+            signature = (normalized_company_name(company), normalize(role))
+            if any((normalized_company_name(r['company']), normalize(r['role'])) == signature for r in rows):
+                raise APIError(409, 'application_already_exists', '같은 회사·직무의 지원 기록이 있습니다. 기존 기록을 선택해 연결해 주세요.')
+            ident = 'mail-registration-' + hashlib.sha256(json.dumps(signature, ensure_ascii=False).encode()).hexdigest()[:24]
+            job = public_job({'id': ident, 'company': company, 'title': role, 'url': source.get('job_url') or '', 'site': source.get('source_name'), 'date': date.isoformat()})
+            if self.matched_row(job, rows):
+                raise APIError(409, 'application_already_exists', '해당 공고의 지원 기록이 있습니다. 기존 기록을 선택해 연결해 주세요.')
+            saved_decisions = self.decision_data()['decisions']
+            _, previous = self.matching_decision(job, saved_decisions)
+            manually_classified = any(d.get('origin') == 'manual' and normalized_company_name((d.get('job') or {}).get('company')) == signature[0] and normalize((d.get('job') or {}).get('title')) == signature[1] for d in saved_decisions.values())
+            if manually_classified or (previous and previous.get('origin') == 'manual'):
+                raise APIError(409, 'manual_state_preserved', '이미 수기로 분류한 기록입니다. 기존 기록에서 지원 여부를 확인해 주세요.')
+            current = ledger['events'][request['event_id']]
+            related = {current['event_id'], source['event_id']}
+            # A conversation may cover several employers; require full identity as well.
+            for anchor in (current, source):
+                if normalized_company_name(anchor.get('company')) != normalized_company_name(company) or normalize(anchor.get('role')) != normalize(source.get('role')):
+                    continue
+                for e in ledger['events'].values():
+                    if (e.get('thread_id') == anchor.get('thread_id') and normalized_company_name(e.get('company')) == normalized_company_name(anchor.get('company'))
+                            and normalize(e.get('role')) == normalize(anchor.get('role')) and e.get('needs_review') and not e.get('review_resolution')
+                            and e.get('outcome') not in {'superseded', 'classification_retracted', 'review_dismissed', 'review_resolution_preserved'}):
+                        related.add(e['event_id'])
+            receipt = {'request': request, 'job': job, 'created_at': now(), 'event_fingerprints': {ident: classification_fingerprint(ledger['events'][ident]) for ident in related}}
+            receipts['entries'][request_id] = receipt
+            backup_mail_data(self, 'register-' + request_id)
+            atomic_json(path, receipts)
+        job = receipt['job']
+        for ident, fingerprint in receipt['event_fingerprints'].items():
+            event = ledger['events'].get(ident)
+            already_linked = event and receipt.get('tracker_id') is not None and str(event.get('tracker_id')) == str(receipt['tracker_id']) and event.get('outcome') == 'history_only' and not event.get('needs_review')
+            if not event or (not already_linked and classification_fingerprint(event) != fingerprint):
+                raise APIError(409, 'review_changed', '등록 중 메일 판단이 변경되었습니다. 기존 지원 상태를 유지했습니다.', partial_commit=bool(receipt.get('tracker_id')))
+        registration_started = False
+        try:
+            existing = [r for r in rows if 'dashboard-id:' + job['id'] in r.get('notes', '')]
+            if len(existing) > 1:
+                raise APIError(409, 'ambiguous_application_merge', '같은 등록의 지원 기록이 여러 개입니다. 목록을 확인해 주세요.')
+            if existing:
+                registration_started = True
+                row = existing[0]
+                journal = read_json(self.c.data / 'dashboard-write-journal.json', {})
+                if journal:
+                    if journal.get('decision', {}).get('id') != job['id'] or row['status'] != 'Applied':
+                        raise APIError(409, 'unfinished_change', '이전 등록의 저장 완료 여부를 확인해야 합니다. 현재 지원 상태를 유지했습니다.', partial_commit=True)
+                    # Finish the existing decision/protection journal without adding a row.
+                    before = self.snapshot()
+                    before[2][3].append({**job, 'tracker_id': row['num']})
+                    self._decide_legacy({'id': job['id'], 'status': 'applied', 'note': journal['decision'].get('note', '')}, before=before, render_dashboard=False, application_date=request['application_date'])
+            else:
+                if any(normalized_company_name(r['company']) == normalized_company_name(job['company']) and normalize(r['role']) == normalize(job['title']) for r in rows):
+                    raise APIError(409, 'application_already_exists', '같은 회사·직무가 이미 등록되었습니다. 기존 지원 기록을 확인해 주세요.')
+                before = self.snapshot()
+                before[2][3].append(job)
+                registration_started = True
+                result = self._decide_legacy({'id': job['id'], 'status': 'applied', 'note': '사용자가 메일을 확인하고 지원 완료로 등록; 지원일 ' + request['application_date']}, before=before, render_dashboard=False, application_date=request['application_date'])
+                row = next(r for r in self.tracker_rows() if str(r['num']) == str(result['decision']['tracker_id']))
+            receipt['tracker_id'] = row['num']
+            atomic_json(path, receipts)
+            events = []
+            for ident in receipt['event_fingerprints']:
+                event = copy.deepcopy(ledger['events'][ident])
+                event.update(tracker_id=str(row['num']), apply=False, needs_review=False, identity_source='operator_reviewed', identity_evidence='사용자가 선택한 회사·직무로 지원 완료를 등록했습니다. 기존 메일은 원문 분류와 날짜를 보존해 참고 이력으로 연결합니다.', review_resolution={'action': 'confirm', 'at': receipt['created_at']})
+                events.append(event)
+            summary = ingest(self, {'version': 1, 'run_id': 'register-links-' + request_id, 'complete': True, 'events': events, 'errors': []}, True)
+            if not summary.get('ok') or summary.get('errors') or summary.get('applied_count'):
+                raise APIError(503, 'registration_link_failed', '지원 기록의 메일 연결을 마치지 못했습니다. 같은 등록을 다시 요청해 주세요.', partial_commit=True)
+            receipt['completed_at'] = now()
+            atomic_json(path, receipts)
+            return {'ok': True, 'dashboard': self.dashboard()}
+        except APIError as error:
+            if receipt.get('tracker_id'):
+                error.details['partial_commit'] = True
+            raise
+        except OSError:
+            raise APIError(503, 'registration_save_failed', '지원 등록의 저장을 마치지 못했습니다. 같은 등록을 다시 요청하면 저장된 기록에서 이어서 처리합니다.', partial_commit=registration_started)
+
+    def resolve_mail_review(self, body):
+        from mail_store import ingest, backup_mail_data, CANONICAL as MAIL_CANONICAL, timestamp
+        event_id, action = body.get('event_id'), body.get('action')
+        if not isinstance(event_id, str) or len(event_id) > 500 or action not in {'link', 'dismiss', 'register'}:
+            raise APIError(400, 'invalid_review', '처리할 메일과 확인 방법을 선택해 주세요.')
+        with self.lock():
+            item = next((v for v in self.mail_review()['items'] if v['event_id'] == event_id), None)
+            if action == 'register':
+                return self.register_mail_application(body, item)
+            if not item:
+                raise APIError(409, 'review_changed', '이미 처리되었거나 분류가 변경된 메일입니다. 목록을 새로 확인해 주세요.')
+            if body.get('expected_revision') != item['revision']:
+                raise APIError(409, 'review_changed', '메일 또는 지원 상태가 변경되었습니다. 최신 근거를 다시 확인해 주세요.')
+            ledger, data = self.mail_ledger(), self.decision_data()
+            event = ledger['events'][event_id]
+            old_key = next((k for k, d in data['decisions'].items() if d.get('mail_event_id') == event_id and d.get('needs_review')), None)
+            at = now()
+            if action == 'dismiss':
+                backup_mail_data(self, 'review-dismiss-' + event_id)
+                previous = copy.deepcopy(event)
+                previous.pop('revisions', None)
+                event.setdefault('revisions', []).append(previous)
+                event.update(needs_review=False, outcome='review_dismissed', review_resolution={'action': 'dismiss', 'at': at})
+                decision_changed = False
+                if old_key:
+                    decision = data['decisions'][old_key]
+                    if decision.get('origin') != 'manual':
+                        decision.update(needs_review=False, reviewed_at=at, review_dismissed=True, status='excluded')
+                        data['updated_at'] = at
+                        decision_changed = True
+                atomic_json(self.c.data / 'dashboard-mail-ledger.json', ledger)
+                if decision_changed:
+                    atomic_json(self.c.decisions, data)
+            else:
+                tracker_id = str(body.get('tracker_id', ''))
+                row = next((r for r in self.tracker_rows() if str(r['num']) == tracker_id), None)
+                if not row:
+                    raise APIError(400, 'review_target_missing', '연결할 기존 지원 기록을 선택해 주세요.')
+                protection = read_json(self.c.data / 'dashboard-manual-protection.json', {'rows': {}}).get('rows', {}).get(tracker_id, {})
+                if protection.get('status') in {'SKIP', 'Discarded', 'excluded'} or protection.get('withdrawn'):
+                    raise APIError(409, 'manual_state_preserved', '수기로 종료하거나 제외한 지원입니다. 지원 현황에서 상태를 먼저 확인해 주세요.')
+                target_status = MAIL_CANONICAL.get(event['kind'])
+                if protection.get('at') and target_status and target_status != row['status'] and timestamp(event['event_at']) <= timestamp(protection['at']):
+                    raise APIError(409, 'manual_state_preserved', '메일 이후에 확인한 기존 상태를 유지했습니다. 상태를 바꾸려면 지원 현황에서 먼저 직접 변경해 주세요.')
+                updated = copy.deepcopy(event)
+                updated.update(company=row['company'], role=row['role'], tracker_id=tracker_id, identity_source='operator_reviewed', identity_evidence='대시보드에서 원문 근거와 기존 회사·직무를 대조하여 사용자가 연결을 확정했습니다.', needs_review=False, apply=True, review_resolution={'action': 'confirm', 'at': at})
+                summary = ingest(self, {'version': 1, 'run_id': 'review-' + secrets.token_hex(12), 'complete': True, 'events': [updated], 'errors': []}, apply=True)
+                if not summary.get('ok') or summary.get('errors'):
+                    raise APIError(503, 'review_apply_failed', '연결 반영을 완료하지 못했습니다. 현재 상태를 다시 확인해 주세요.', partial_commit=True)
+                latest = self.mail_ledger()['events'].get(event_id, {})
+                if latest.get('needs_review') or latest.get('outcome') not in {'applied', 'later_application_stage_preserved', 'manual_state_evidence_linked'}:
+                    raise APIError(409, 'manual_state_preserved', '기존 지원 상태를 유지했습니다. 연결 근거와 현재 단계를 다시 확인해 주세요.')
+                # A successful link replaces only its old mail-only review card.
+                data = self.decision_data()
+                if old_key and old_key != latest.get('job_id'):
+                    old = data['decisions'].get(old_key, {})
+                    if old.get('mail_event_id') == event_id and old.get('origin') != 'manual' and not old.get('tracker_id'):
+                        old.update(needs_review=False, review_dismissed=True, superseded_by=latest.get('job_id'), reviewed_at=at)
+                        atomic_json(self.c.decisions, data)
+            return {'ok': True, 'dashboard': self.dashboard()}
+
     def related_mail(self, job, ledger=None):
         ledger = ledger or self.mail_ledger()
         aa = aliases(job)
-        return sorted((event for event in ledger['events'].values() if event.get('job_id') in aa or aa.intersection(event.get('job_aliases') or []) or (job.get('tracker_id') is not None and str(event.get('tracker_id')) == str(job['tracker_id']))), key=lambda e: (e.get('event_at', ''), e.get('event_id', '')))
+        return sorted((event for event in ledger['events'].values() if aa.intersection(aliases({'id': event.get('job_id'), 'aliases': event.get('job_aliases') or []})) or (job.get('tracker_id') is not None and str(event.get('tracker_id')) == str(job['tracker_id']))), key=lambda e: (e.get('event_at', ''), e.get('event_id', '')))
 
     def decision_revision(self, job, decision, row, ledger=None):
         mail = self.related_mail(job, ledger)
@@ -977,7 +1239,7 @@ class Store:
         row = self.matched_row(job, rows)
         evidence = self.related_mail(job, ledger)
         ever_applied = bool((decision or {}).get('ever_applied') or (decision or {}).get('withdrawn') or category == 'applied' or (row and is_application(row, decision)) or any(not e.get('needs_review') and e.get('outcome') not in {'prepared', 'error', 'ambiguous_identity'} and e.get('kind') in {'applied', 'responded', 'interview', 'offer', 'rejected', 'hired', 'withdrawn'} for e in evidence))
-        movable = category != 'applied' and not ever_applied
+        movable = category not in {'applied', 'review'} and not ever_applied
         job.update(movement_status=category if category in {'new', 'pending', 'excluded'} else None, movable=movable, decision_revision=self.decision_revision(job, decision, row, ledger), ever_applied=ever_applied, withdrawn=bool((decision or {}).get('withdrawn')))
         job['allowed_moves'] = [target for target in ('new', 'pending', 'excluded') if target != category and (target != 'new' or self.can_restore_recommendation(job, decision, exported))] if movable else []
         if category == 'excluded' and job['withdrawn']:
@@ -986,6 +1248,7 @@ class Store:
             job['note'] = clean(decision.get('note'), 1000)
             job['needs_review'] = bool(decision.get('needs_review'))
             job['classification_reason'] = clean(decision.get('reason') or decision.get('note'), 1000)
+            job['mail_event_id'] = decision.get('mail_event_id')
         if evidence:
             job['mail_count'] = len(evidence)
             last = evidence[-1]
@@ -996,13 +1259,22 @@ class Store:
             if job.get('canonical_status') == 'Applied' and accepted and (decision or {}).get('origin') != 'manual':
                 reason = re.sub(r'\s+', '', accepted[-1].get('reason', ''))
                 job['application_stage_label'] = '접수 확인' if '접수확인' in reason else '서류 전달' if '서류전달' in reason else '지원 의사 전달' if '지원의사전달' in reason else '지원 진행 확인'
+            confirmed = [e for e in evidence if e.get('applied') and not e.get('needs_review') and e.get('outcome') not in {'superseded', 'classification_retracted', 'review_dismissed'}]
+            if confirmed:
+                latest = confirmed[-1]
+                if latest.get('kind') == 'coffee_chat' and job.get('canonical_status') == 'Responded':
+                    job['coffee_chat_stage'] = latest.get('coffee_chat_stage', 'accepted')
+                    job['coffee_chat_note'] = clean(latest.get('coffee_chat_note'), 300)
+                    job['canonical_status_label'] = '커피챗 예정' if job['coffee_chat_stage'] == 'scheduled' else '커피챗 회신'
+                elif latest.get('kind') == 'expired' and job.get('canonical_status') == 'Discarded':
+                    job['canonical_status_label'] = '기간 만료로 종료'
         if not movable:
             job['movement_disabled_reason'] = '지원 이력이 있는 건은 상세 내역에서 진행 상태를 확인해 주세요.' if ever_applied else '종료된 공고는 모집 중인 새 공고를 확인해 주세요.'
         return job
 
     def job_context(self, ident, snapshot=None):
         dashboard, archive, (export, data, rows, jobs) = snapshot or self.snapshot()
-        public = [j for group in dashboard['sites'] for j in group['jobs']] + dashboard['applications'] + archive['pending'] + archive['excluded']
+        public = [j for group in dashboard['sites'] for j in group['jobs']] + dashboard['applications'] + archive['pending'] + archive['excluded'] + dashboard.get('review', [])
         job = next((j for j in public if j['id'] == ident or ident in aliases(j)), None)
         if job is None:
             raw = next((j for j in jobs if j['id'] == ident or ident in aliases(j)), None)
@@ -1152,7 +1424,7 @@ class Store:
 
     def job_history(self, ident):
         job, key, decision, row, _ = self.job_context(ident)
-        labels = {'proposal_unanswered': '제안 메일 미회신', 'pending': '지원보류', 'declined': '지원제외', 'withdrawn': '지원철회', 'applied': '지원 의사 / 서류 전달', 'responded': '기업 회신', 'interview': '면접', 'offer': '오퍼', 'rejected': '불합격', 'hired': '입사'}
+        labels = {'proposal_unanswered': '제안 메일 미회신', 'pending': '지원보류', 'declined': '지원제외', 'withdrawn': '지원철회', 'applied': '지원 의사 / 서류 전달', 'responded': '기업 회신', 'interview': '면접', 'offer': '오퍼', 'rejected': '불합격', 'hired': '입사', 'coffee_chat': '커피챗', 'expired': '검토기간 만료'}
         events = [{'id': e['event_id'], 'at': e['event_at'], 'kind': e['kind'], 'label': labels.get(e['kind'], e['kind']), 'note': clean(e.get('reason')), 'evidence': clean(e.get('evidence_text')), 'url': safe_url(e.get('mail_url')), 'source': SITES.get(e.get('source_name'), '채용 메일'), 'applied': e.get('applied', False), 'needs_review': bool(e.get('needs_review')), 'outcome': e.get('outcome', ''), 'identity_source': e.get('identity_source'), 'identity_evidence': clean(e.get('identity_evidence'), 2000), 'posting_url': safe_url(e.get('job_url'))} for e in self.related_mail(job)]
         aa = aliases(job)
         state_names = {'new': '추천 공고', 'pending': '지원보류', 'excluded': '지원제외'}
@@ -1280,7 +1552,7 @@ class Store:
             defaults.update(meta)
             defaults['progress'] = {**(defaults.get('progress') or {}), **{key: value for key, value in meta.items() if key in {'processed_threads', 'total_threads', 'remaining_messages', 'remaining_known_threads', 'remaining_windows'}}, 'read_target_messages': len(wanted & read_messages), 'known_threads': len(known)}
         defaults['last_run_review_count'] = defaults['review_count']
-        defaults['review_count'] = sum(bool(decision.get('needs_review')) for decision in self.decision_data()['decisions'].values())
+        defaults['review_count'] = len(self.current_review_events())
         held = self.mail_sync_lock_held()
         local_alive = self._mail_process is not None and self._mail_process.poll() is None
         starting = local_alive and self._mail_launch_at is not None and time.monotonic() - self._mail_launch_at < 10
@@ -1360,7 +1632,8 @@ class Store:
             if body.get('expected_updated_at') not in (None, self.row_revision(row)):
                 raise APIError(409, 'application_conflict', '다른 작업에서 지원 상태가 변경되었습니다. 새로고침해 주세요.')
             try:
-                self.set_canonical(row, status, '사용자 대시보드 전형 상태 변경' + ('; ' + note if note else ''))
+                updated = self.set_canonical(row, status, '사용자 대시보드 전형 상태 변경' + ('; ' + note if note else ''))
+                self.record_manual_protection(row=updated)
                 return {'ok': True, 'dashboard': self.dashboard()}
             except APIError as exc:
                 exc.details['partial_commit'] = True
@@ -1668,6 +1941,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, self.server.store.undo_move(self.json_body()))
                 if path == '/api/mail-sync' and method == 'GET':
                     return self.send(200, self.server.store.mail_sync_status())
+                if path == '/api/mail-review' and method == 'GET':
+                    return self.send(200, self.server.store.mail_review())
+                if path == '/api/mail-review/resolve' and method == 'POST':
+                    self.require_csrf()
+                    return self.send(200, self.server.store.resolve_mail_review(self.json_body()))
                 if path == '/api/mail-sync' and method == 'POST':
                     self.require_csrf()
                     self.json_body()

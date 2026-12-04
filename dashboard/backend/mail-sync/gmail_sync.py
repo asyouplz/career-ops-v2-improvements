@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from classifier import classify_thread
+from classifier import classify_thread, message_needs_body, stamp_events
 from worker import UTC, RunTiming, append_run_history, atomic, describe_error, fresh_checkpoint, known_threads, now, precise_now, progress_state, query_for, read
 
 SEMANTIC_LABELS = {'DRAFT', 'SENT', 'SPAM', 'TRASH'}
@@ -185,7 +185,8 @@ class GmailSync:
             elif events:
                 approved = True
         thread['_approved_old_context'] = approved
-        self.cp['events'] = [event for event in self.cp['events'] if event['thread_id'] != tid] + events
+        self.cp['events'] = [event for event in self.cp['events'] if event['thread_id'] != tid] + stamp_events(events)
+        self.cp['recomputed_threads'] = sorted(set(self.cp.get('recomputed_threads', [])) | {tid})
         return events
 
     def put_thread(self, tid, current):
@@ -389,8 +390,9 @@ class GmailSync:
                     tid = actual
                     labels = set(metadata.get('label_ids', []))
                     headers = {header.get('name', '').casefold(): header.get('value') for header in metadata.get('payload', {}).get('headers', [])}
-                    # Match existing classifier policy; a generic subject alone is never excluded.
-                    if labels.intersection({'DRAFT', 'SPAM', 'TRASH'}) or headers.get('list-id') or headers.get('list-unsubscribe'):
+                    # The classifier and MIME repair use this same eligibility
+                    # gate, including personal ATS outcomes with bulk headers.
+                    if not message_needs_body(labels, headers):
                         tid = None
                 else: tid = None
             if tid:
@@ -422,6 +424,7 @@ class GmailSync:
         if not self.cp['history_done'] or set(self.cp['bootstrap_thread_ids']) - set(self.cp['bootstrap_read_ids']) or set(self.cp['history_targets']) - set(self.cp['history_read_ids']):
             raise SyncError('mail_coverage_incomplete', 'Gmail selected thread coverage incomplete')
         value = {key: self.cp[key] for key in ('version', 'run_id', 'window_start', 'window_end', 'complete', 'events')}
+        value['recomputed_threads'] = self.cp.get('recomputed_threads', [])
         value['complete'] = True
         value['errors'] = []
         output = self.args.output.resolve() if self.args.output else self.directory / 'mail-sync-bundle.json'

@@ -20,6 +20,8 @@ export type Job = {
   application_stage_label?: string;
   canonical_status?: string;
   canonical_status_label?: string;
+  coffee_chat_stage?: 'accepted' | 'scheduled';
+  coffee_chat_note?: string;
   tracker_id?: number | string;
   note?: string;
   notes?: string;
@@ -94,6 +96,7 @@ export type Dashboard = {
   };
   sites: { id: string; name: string; total: number; jobs: Job[] }[];
   applications: Job[];
+  review?: Job[];
   pending: Archive;
   excluded: Archive;
   stats: Record<string, number>;
@@ -106,6 +109,43 @@ export type Api = (
   method?: string,
   body?: unknown,
 ) => Promise<Record<string, unknown>>;
+export type MailReviewCandidate = {
+  candidate_id: string;
+  kind: 'application' | 'mail_company';
+  tracker_id?: number | string;
+  source_event_id?: string;
+  company: string;
+  role: string;
+  status: string;
+};
+export type MailReviewItem = {
+  event_id: string;
+  company: string;
+  role: string;
+  kind: string;
+  coffee_chat_stage?: 'accepted' | 'scheduled';
+  event_at: string;
+  evidence: string;
+  mail_url?: string;
+  reason?: string;
+  revision: string;
+  candidates: MailReviewCandidate[];
+};
+type MailReviewResolutionBase = {
+  event_id: string;
+  expected_revision: string;
+};
+export type MailReviewResolution = MailReviewResolutionBase &
+  (
+    | { action: 'link'; tracker_id: number | string }
+    | { action: 'dismiss' }
+    | {
+        action: 'register';
+        candidate_id: string;
+        role: string;
+        application_date: string;
+      }
+  );
 export const moveNames: Record<MoveStatus, string> = {
   new: '추천 공고',
   pending: '지원보류',

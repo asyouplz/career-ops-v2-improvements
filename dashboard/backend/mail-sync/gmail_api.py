@@ -23,7 +23,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
-from classifier import BodyError, headers, raw_payload, top_body
+from classifier import BodyError, headers, message_needs_body, raw_payload, top_body
 from gmail_auth import CredentialError, get_access_token
 
 
@@ -491,10 +491,8 @@ class GmailAPI:
         return result
 
     def _repair_body(self, message):
-        if set(message.get('label_ids', [])) & {'DRAFT', 'SPAM', 'TRASH'}:
-            return
         payload = message.get('payload') or {}
-        if set(headers(payload)) & {'list-id', 'list-unsubscribe'}:
+        if not message_needs_body(message.get('label_ids', []), headers(payload)):
             return
         try:
             self._validate(top_body, payload)

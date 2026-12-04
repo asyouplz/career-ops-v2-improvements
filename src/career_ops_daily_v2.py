@@ -48,6 +48,9 @@ SOURCE_LIVENESS_SCRIPT = MODULE_DIR / "source_liveness.mjs"
 MAX_ERROR_CHARS = 500
 MAIL_REVIEW_QUEUE_FILENAME = "mail-review-queue.json"
 MAIL_REVIEW_SLACK_LIMIT = 5
+# Dashboard mail review: result kinds can leave an application stuck in "지원중".
+DASHBOARD_REVIEW_RESULT_KINDS = ("rejected", "interview", "offer", "expired", "hired")
+DASHBOARD_REVIEW_INACTIVE = {"superseded", "classification_retracted", "review_dismissed", "review_resolution_preserved"}
 MAIL_REVIEW_UNMATCHED_ARCHIVE_DAYS = 90
 MAIL_REVIEW_METADATA_RETENTION_DAYS = 180
 IDENTITY_RESOLVER_FILENAME = "identity-resolver.mjs"
@@ -668,6 +671,47 @@ def run_legacy_component(runtime: dict[str, Any], flag: str) -> dict[str, Any]:
     return payload
 
 
+def dashboard_mail_review_summary(ledger: dict[str, Any]) -> dict[str, Any]:
+    """Open dashboard mail reviews, one current interpretation per application.
+
+    Mirrors the dashboard's review list so the Slack report shows the same
+    pending mail, with employer results (불합격·면접·오퍼·만료) listed first.
+    """
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    for event in (ledger.get("events") or {}).values():
+        if not isinstance(event, dict) or event.get("outcome") in DASHBOARD_REVIEW_INACTIVE:
+            continue
+        key = ("row", str(event["tracker_id"])) if event.get("tracker_id") is not None else ("job", str(event.get("job_id") or event.get("event_id")))
+        stamp = (str(event.get("event_at") or ""), str(event.get("event_id") or ""))
+        if key not in latest or stamp > (str(latest[key].get("event_at") or ""), str(latest[key].get("event_id") or "")):
+            latest[key] = event
+    open_events = [e for e in latest.values() if e.get("needs_review") and not e.get("review_resolution")]
+    results = [e for e in open_events if e.get("kind") in DASHBOARD_REVIEW_RESULT_KINDS]
+    kind_counts: dict[str, int] = {}
+    for event in results:
+        kind_counts[str(event["kind"])] = kind_counts.get(str(event["kind"]), 0) + 1
+    ordered = sorted(results, key=lambda e: str(e.get("event_at") or ""), reverse=True)
+    return {
+        "status": "ok",
+        "source": "dashboard",
+        "persisted": True,
+        "open_count": len(open_events),
+        "result_count": len(results),
+        "result_kind_counts": kind_counts,
+        "open_items": [
+            {
+                "message_date": str(e.get("event_at") or "")[:10] or None,
+                "subject": f"{e.get('company') or '회사 확인 필요'} — {e.get('role') or ''}".strip(" —"),
+                "reason": str(e.get("kind") or ""),
+                "kind": str(e.get("kind") or ""),
+                "tracker_ids": [],
+            }
+            for e in ordered[:MAIL_REVIEW_SLACK_LIMIT]
+        ],
+        "open_items_truncated": len(ordered) > MAIL_REVIEW_SLACK_LIMIT,
+    }
+
+
 def run_dashboard_mail_sync(runtime: dict[str, Any], *, mode: str, artifact_dir: Path) -> dict[str, Any]:
     """One canonical Gmail writer, completed before ranking/status reconciliation."""
     root = Path(runtime['production_project_root']).expanduser().resolve()
@@ -723,6 +767,7 @@ def run_dashboard_mail_sync(runtime: dict[str, Any], *, mode: str, artifact_dir:
         ledger_path = root / 'data' / 'dashboard-mail-ledger.json'
         ledger = _json_load(ledger_path) if ledger_path.is_file() else {}
         ledger_events = ledger.get('events', {})
+        payload['review_queue'] = dashboard_mail_review_summary(ledger)
         for event in bundle.get('events', []):
             stored = ledger_events.get(event.get('event_id'), {})
             tracker_id = stored.get('tracker_id') or event.get('tracker_id')
@@ -3819,6 +3864,11 @@ def _mail_compact(mail_payload: dict[str, Any]) -> dict[str, Any]:
         "review_queue": {
             "status": review_queue.get("status", "skipped"),
             "open_count": review_queue.get("open_count", 0),
+            "result_count": review_queue.get("result_count", 0),
+            "result_kind_counts": {
+                _clean(key, 20): int(value or 0)
+                for key, value in (review_queue.get("result_kind_counts") or {}).items()
+            } if isinstance(review_queue.get("result_kind_counts"), dict) else {},
             "opened_count": review_queue.get("opened_count", 0),
             "resolved_count": review_queue.get("resolved_count", 0),
             "archived_count": review_queue.get("archived_count", 0),
@@ -3828,6 +3878,7 @@ def _mail_compact(mail_payload: dict[str, Any]) -> dict[str, Any]:
                     "message_date": _clean(item.get("message_date"), 80) or None,
                     "subject": _clean(item.get("subject"), 180),
                     "reason": _clean(item.get("reason"), 80),
+                    "kind": _clean(item.get("kind"), 20) or None,
                     "tracker_ids": [
                         _clean(value, 20)
                         for value in (item.get("tracker_ids") or [])[:3]

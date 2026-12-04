@@ -17,7 +17,7 @@ from classifier import classify_thread
 from provider import CodexGmail, ProviderError
 
 UTC = dt.timezone.utc
-TERMS = '{포지션 헤드헌터 헤드헌팅 채용 지원서 이력서 면접 인터뷰 오퍼 합격 불합격 "지원 접수" "지원 철회" "전형 결과" "application received" "thank you for applying" "career opportunity" "interview invitation" "offer letter"}'
+TERMS = '{포지션 헤드헌터 헤드헌팅 채용 지원서 이력서 면접 인터뷰 오퍼 합격 불합격 커피챗 "커피 챗" "coffee chat" "지원 접수" "지원 철회" "전형 결과" "검토 기간" "검토기간" "application received" "thank you for applying" "career opportunity" "interview invitation" "offer letter"}'
 PHASE_LABELS = {'restoring_cache': '저장된 대화 확인', 'search_messages': '지원 관련 메일 검색', 'list_history': 'Gmail 변경 이력 확인', 'read_recent_threads': '검색된 메일 대화 확인', 'read_known_threads': '기존 지원 대화 재확인', 'validate': '수집 결과 확인', 'apply': '지원 상태 반영', 'complete': '동기화 완료'}
 ERROR_MESSAGES = {
     'gmail_api_disabled': '연결된 Google 프로젝트에서 Gmail API를 사용 설정한 뒤 다시 동기화해 주세요.',
@@ -101,7 +101,8 @@ def fresh_checkpoint(data_dir, status, end, since=None):
 
 
 def bundle(checkpoint):
-    return {key: checkpoint[key] for key in ('version', 'run_id', 'window_start', 'window_end', 'complete', 'events', 'errors')}
+    return {**{key: checkpoint[key] for key in ('version', 'run_id', 'window_start', 'window_end', 'complete', 'events', 'errors')},
+            'recomputed_threads': checkpoint.get('recomputed_threads', [])}
 
 
 def progress_state(cp):
@@ -400,6 +401,7 @@ def process_threads(cp, threads):
         events = classify_thread(thread)
         # Atomic replacement per thread lets resumed batches safely re-read it.
         cp['events'] = [e for e in cp['events'] if e['thread_id'] != tid] + events
+        cp['recomputed_threads'] = sorted(set(cp.get('recomputed_threads', [])) | {tid})
         cp['read_thread_ids'] = sorted(set(cp['read_thread_ids']) | {tid})
         cp['read_message_ids'] = sorted(set(cp['read_message_ids']) | {m['id'] for m in thread['messages']})
 

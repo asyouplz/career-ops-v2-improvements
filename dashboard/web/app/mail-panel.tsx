@@ -84,9 +84,13 @@ const syncProgress = (sync: MailSync) => {
 export function MailSyncBar({
   api,
   onChanged,
+  onReview,
+  reviewCount: currentReviewCount,
 }: {
   api: Api;
   onChanged: () => void;
+  onReview: () => void;
+  reviewCount?: number;
 }) {
   const [sync, setSync] = useState<MailSync>({});
   const [requesting, setRequesting] = useState(false);
@@ -231,7 +235,7 @@ export function MailSyncBar({
     (sync.error && /[가-힣]/.test(sync.error)
       ? sync.error
       : '메일 조회 결과를 확인하지 못해 중단됐습니다. 다시 동기화하면 저장된 지점부터 이어서 처리합니다.');
-  const reviewCount = Number(sync.review_count) || 0;
+  const reviewCount = currentReviewCount ?? (Number(sync.review_count) || 0);
   const hasError = Boolean(error || sync.error || failed);
   // Details stay folded in the normal state and open by themselves on errors.
   const detailsOpen = open || hasError;
@@ -251,18 +255,21 @@ export function MailSyncBar({
               : failed
                 ? '메일 동기화가 중단됐습니다'
                 : sync.status === 'complete'
-                  ? '메일 동기화 완료'
+                  ? '메일 수집 완료'
                   : '메일에서 이어지는 지원 기록'}
           </strong>
           {running ? (
             <span>{syncProgress(sync)}</span>
           ) : sync.last_success_at ? (
-            <span>마지막 반영 {shortTime(sync.last_success_at)}</span>
+            <span>마지막 수집 {shortTime(sync.last_success_at)}</span>
           ) : !connection.connected && connection.message ? (
             <span>{connection.message}</span>
           ) : null}
           {!running && reviewCount > 0 && (
-            <span className="sync-review">확인 필요 {reviewCount}건</span>
+            <button type="button" className="sync-review" onClick={onReview}>
+              확인 필요 {reviewCount}건{' '}
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
           )}
         </p>
         <div className="sync-actions">
@@ -355,13 +362,11 @@ export function MailSyncBar({
               </span>
             )}
           {!running && (
-            <span>
-              정상 반영된 메일 기준 · {formatDate(sync.last_success_at)}
-            </span>
+            <span>마지막 수집 완료 · {formatDate(sync.last_success_at)}</span>
           )}
           {!running && !failed && sync.completed_at && (
             <span>
-              작업 완료 · {formatDate(sync.completed_at)}
+              수집 작업 완료 · {formatDate(sync.completed_at)}
               {duration !== null ? ` · 소요 ${formatDuration(duration)}` : ''}
             </span>
           )}
@@ -380,8 +385,13 @@ export function MailSyncBar({
             <small>
               {running
                 ? '확인 후 결과 반영 예정'
-                : `이번 실행 반영 ${Number(sync.applied_count) || 0}건`}{' '}
-              · 누적 확인 필요 {Number(sync.review_count) || 0}건
+                : `지원 기록에 반영 ${Number(sync.applied_count) || 0}건`}{' '}
+              · 확인 필요 {reviewCount}건
+            </small>
+          )}
+          {!running && reviewCount > 0 && (
+            <small>
+              확인 필요 항목은 연결·판단을 마친 뒤 지원 기록에 반영됩니다.
             </small>
           )}
           {(error || sync.error || failed) && (
@@ -399,6 +409,7 @@ type Event = {
   occurred_at?: string;
   timestamp?: string;
   kind?: string;
+  coffee_chat_stage?: 'accepted' | 'scheduled';
   label?: string;
   note?: string;
   evidence?: string;
@@ -420,6 +431,18 @@ const labels: Record<string, string> = {
   application_received: '지원 접수',
   application_submitted: '지원 접수',
   interview: '면접 안내',
+  proposal_unanswered: '채용 제안 수신',
+  applied: '지원 접수',
+  responded: '채용 담당자 회신',
+  pending: '지원보류',
+  declined: '지원제외 의사 확인',
+  withdrawn: '지원철회 확인',
+  hired: '입사 확정',
+  coffee_chat: '커피챗 진행',
+  coffee_chat_proposed: '커피챗 제안',
+  coffee_chat_accepted: '커피챗 회신',
+  coffee_chat_scheduled: '커피챗 예정',
+  expired: '기간 만료 종료',
   offer: '오퍼 수신',
   rejected: '불합격 안내',
   manual_move: '직접 분류',
@@ -427,6 +450,15 @@ const labels: Record<string, string> = {
   undo: '이동 실행 취소',
   note: '메모 수정',
 };
+export const mailEventLabel = (
+  kind: string,
+  coffeeChatStage?: 'accepted' | 'scheduled',
+) =>
+  kind === 'coffee_chat' && coffeeChatStage
+    ? coffeeChatStage === 'scheduled'
+      ? '커피챗 예정'
+      : '커피챗 회신'
+    : labels[kind] || '진행 상태 확인';
 export function HistoryButton({
   job,
   onOpen,
@@ -624,11 +656,13 @@ export function JobHistory({
                         <strong>
                           {event.needs_review
                             ? '메일 연결·판단 확인 필요'
-                            : event.label ||
-                              labels[event.kind || ''] ||
-                              (event.source === 'mail'
-                                ? '메일 확인'
-                                : '상태 변경')}
+                            : event.outcome === 'history_only'
+                              ? '메일 근거 연결 · 현재 상태 유지'
+                              : event.label ||
+                                labels[event.kind || ''] ||
+                                (event.source === 'mail'
+                                  ? '메일 확인'
+                                  : '상태 변경')}
                         </strong>
                         {event.subject && (
                           <span className="history-subject">
