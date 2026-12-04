@@ -219,6 +219,34 @@ def _resolved_applied_results(reconciliation: dict[str, Any]) -> list[dict[str, 
     return resolved
 
 
+REVIEW_KIND_LABELS = {
+    "rejected": "불합격",
+    "interview": "면접",
+    "offer": "오퍼",
+    "expired": "검토만료",
+    "hired": "입사",
+}
+
+
+def _unlinked_result_line(payload: dict[str, Any]) -> str | None:
+    """Employer results the mail sync could not tie to an application row."""
+    review_queue = (payload.get("mail_audit") or {}).get("review_queue") or {}
+    count = int(review_queue.get("result_count", 0) or 0)
+    if count <= 0:
+        return None
+    kinds = review_queue.get("result_kind_counts") or {}
+    detail = " · ".join(
+        f"{REVIEW_KIND_LABELS.get(kind, _text(kind, 20))} {int(value or 0)}"
+        for kind, value in sorted(kinds.items(), key=lambda kv: -int(kv[1] or 0))
+        if int(value or 0) > 0
+    )
+    return (
+        f"⚠️ 지원 기록에 반영되지 않은 결과 메일 {count}건"
+        + (f" ({detail})" if detail else "")
+        + " — 대시보드 메일 확인에서 연결 필요"
+    )
+
+
 def _render_root(
     payload: dict[str, Any],
     *,
@@ -269,6 +297,9 @@ def _render_root(
                 ),
             ]
         )
+        unlinked = _unlinked_result_line(payload)
+        if unlinked:
+            lines.append(unlinked)
         if status_detail <= 1:
             lines.extend(["", "_전체 지원중 목록과 실행 진단은 댓글 참조._"])
             return "\n".join(lines), rendered_urls
@@ -382,13 +413,24 @@ def _render_status_reply(payload: dict[str, Any]) -> str:
         item for item in (review_queue.get("open_items") or []) if isinstance(item, dict)
     ]
     if int(review_queue.get("open_count", 0) or 0):
-        lines.extend(["", f"*확인 필요 메일 {int(review_queue.get('open_count', 0) or 0)}건*"])
+        open_count = int(review_queue.get("open_count", 0) or 0)
+        result_count = int(review_queue.get("result_count", 0) or 0)
+        header = (
+            f"*확인 필요 메일 {open_count}건 · 결과 메일 {result_count}건*"
+            if "result_count" in review_queue
+            else f"*확인 필요 메일 {open_count}건*"
+        )
+        lines.extend(["", header])
         for item in open_reviews[:5]:
             tracker_ids = ", ".join(
                 f"#{_text(value, 20)}" for value in (item.get("tracker_ids") or [])[:3]
             )
             suffix = f" · {tracker_ids}" if tracker_ids else ""
-            lines.append(f"• {_text(item.get('subject'), 180)}{suffix}")
+            kind = REVIEW_KIND_LABELS.get(str(item.get("kind") or ""))
+            date = _text(item.get("message_date"), 10)
+            prefix = f"{date} · " if kind and date else ""
+            label = f" ({kind})" if kind else ""
+            lines.append(f"• {prefix}{_text(item.get('subject'), 180)}{label}{suffix}")
         if review_queue.get("open_items_truncated"):
             lines.append("• 나머지 확인 필요 메일은 대기열에 유지")
     return "\n".join(lines)

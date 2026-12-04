@@ -155,13 +155,13 @@ HOLD = r'(?:검토|고려)(?:해|하|하여|하고)\s*(?:보|있|후)|(?:추후|
 APPLY = r'지원(?:을|하고자)?\s*(?:하겠|합니다|할게|희망|진행)|지원\s*의사(?:가|를|는)?\s*(?:있|밝히|전달|드립니다)|(?:이력서|지원서|서류|resume|cv).{0,35}(?:첨부(?:합니다|드립니다|하였|했)|송부(?:합니다|드립니다|했)|전달(?:합니다|드립니다|했)|보냅니다|보내드립니다|attached|attach)|(?:apply|applying)\s+(?:for|to)|please\s+(?:submit|proceed)'
 CONDITIONAL_APPLY = r'지원\s*의사.{0,15}(?:없|않)|아직.{0,30}(?:지원|이력서).{0,20}(?:않|없|못)|(?:조건|처우|연봉).{0,30}(?:확인한\s*후|확인\s*후|맞으면|충족|괜찮으면)|(?:검토|확인).{0,8}(?:후에|후|뒤).{0,25}(?:지원|이력서)|if.{0,50}(?:apply|resume|proceed)'
 RECEIPT = r'지원(?:서|이)?\s*(?:정상적으로\s*)?(?:접수|완료)|지원해\s*주셔서|서류(?:가|를)?\s*(?:접수|전달|추천).{0,15}(?:완료|드렸|했습니다)|application\s+(?:received|submitted)|thank\s+you\s+for\s+applying'
-REJECT = r'불합격|(?:함께|다음\s*단계).{0,25}(?:어렵|어려|못하)|(?:전형|지원).{0,25}(?:탈락|아쉽)|not\s+(?:be\s+)?(?:moving|proceeding)\s+(?:forward|further|with\s+(?:your|the)\s+(?:application|candidacy))|unfortunately.{0,60}(?:application|position)|(?:decided|deciding|chosen)\s+to\s+(?:move\s+forward|proceed)\s+with\s+other\s+candidates|(?:다른|적합한)\s*후보.{0,20}(?:진행|채용)|(?:요건|기준).{0,20}차이가\s*(?:있다는|있어|있다고)|모시기.{0,12}(?:어려|어렵)|모시지\s*못하|탈락\s*사유(?:였|입|가)|잘\s*안\s*되(?:셨어|셨)|(?:긍정적인|좋은|합격)\s*(?:소식|결과).{0,35}(?:이어지지\s*못|전해\s*드리지\s*못|전하지\s*못)|인연을\s*이어가지\s*못'
+REJECT = r'불합격|(?:함께|다음\s*단계).{0,25}(?:어렵|어려|못하)|(?:전형|지원).{0,25}(?:탈락|아쉽)|not\s+(?:be\s+)?(?:moving|proceeding)\s+(?:forward|further|with\s+(?:your|the)\s+(?:application|candidacy))|unfortunately.{0,60}(?:application|position)|(?:decided|deciding|chosen)\s+to\s+(?:move\s+forward|proceed)\s+with\s+other\s+candidates|(?:다른|적합한)\s*후보.{0,20}(?:진행|채용)|(?:요건|기준).{0,20}차이가\s*(?:있다는|있어|있다고)|모시기.{0,12}(?:어려|어렵)|모시지\s*못하|탈락\s*사유(?:였|입|가)|잘\s*안\s*되(?:셨어|셨)|(?:긍정적인|좋은|합격)\s*(?:소식|결과).{0,35}(?:이어지지\s*못|(?:전해\s*)?드리지\s*못|전하지\s*못)|인연을\s*이어가지\s*못'
 INTERVIEW = r'(?:면접|인터뷰|과제|인적성).{0,25}(?:안내|일정|요청|진행|참석|전형)|interview\s+(?:invitation|schedule|with)|assessment\s+(?:invitation|request)'
 OFFER = r'(?:최종\s*합격|오퍼\s*(?:레터|안내|제안)|처우\s*(?:협의|제안))|offer\s+letter|pleased\s+to\s+offer'
 HIRED = r'입사(?:일|\s*확정|를\s*환영)|온보딩\s*안내|welcome\s+aboard|start\s+date\s+(?:is|confirmed)'
-EXPIRED = r'(?:지원서?|서류|검토).{0,15}(?:기간|기한).{0,15}(?:만료|종료)|(?:검토|지원서?).{0,12}만료|(?:application|review)\s+(?:period\s+)?(?:has\s+)?expired'
+EXPIRED = r'(?:지원서?|서류|검토).{0,15}(?:기간|기한).{0,15}(?:만료|종료)|피드백\s*지연.{0,30}마감|지원서(?:가|를|는)?\s*마감\s*처리|(?:검토|지원서?).{0,12}만료|(?:application|review)\s+(?:period\s+)?(?:has\s+)?expired'
 RECRUITMENT = r'채용|구직|이직|입사|헤드헌|이력서|지원서|지원\s*(?:공고|분야)|지원한\s*공고|지원(?:하신|하셨|해\s*주)|서류\s*전형|전형\s*(?:결과|안내|일정)|면접|\b(?:recruitment|recruiter|hiring|candidate|candidates|candidacy|resume|interview)\b|\b(?:job|career)\s+(?:application|opportunity)|\bapplication\s+(?:decision|result|received|submitted)|\byour\s+application\b|thank\s+you\s+for\s+applying'
-RESULT_SUBJECT = r'(?:서류|전형|지원|채용).{0,25}(?:결과|불합격|탈락)|불합격\s*안내|\bapplication\s+(?:decision|result)|\b(?:interview|recruitment)\s+(?:decision|result)'
+RESULT_SUBJECT = r'(?:서류|전형|지원|채용).{0,25}(?:결과|불합격|탈락)|불합격\s*안내|(?:^|\])\s*결과\s*(?:안내|통보|알림)|\bapplication\s+(?:decision|result)|\b(?:interview|recruitment)\s+(?:decision|result)'
 NEWSLETTER_SUBJECT = r'job\s*alert|채용\s*알림|뉴스레터|맞춤\s*공고|추천\s*공고|newsletter'
 
 
@@ -287,11 +287,22 @@ def identity(subject, body, sender_names=(), details=None):
     company_fields = re.findall(r'(?:회사명|기업명|고객사|채용회사)\s*[:：]\s*([^\n]{2,80})', body)
     company_fields += re.findall(r'(?:^|\n)[ \t]*(?:회사명|기업명|고객사|채용회사)[ \t]*\n+\s*([^\n]{2,80})', body)
     company_fields += re.findall(r'\[(?:회사정보|회사명|고객사|채용회사)\]\s*([^\n]{2,100})', body)
-    explicit_companies = list(dict.fromkeys(company_name(re.split(r'\s*https?://', m)[0]) for m in company_fields))
+    explicit_companies = list(dict.fromkeys(company_name(re.split(r'\s*https?://|\s+/\s*(?:포지션|직무|모집|채용)', m)[0].strip(' |')) for m in company_fields))
     if len(explicit_companies) == 1:
         company = explicit_companies[0]
     elif not explicit_companies and len(candidates) == 1:
         company = company_name(candidates[0])
+    elif not explicit_companies and len(candidates) > 1:
+        # "[회사] [본부] 직무 결과 안내": pick the bracket that exactly equals the
+        # received sender's display name. A team bracket never names the sender.
+        # A recruiter can send "[에이전시] [고객사] 직무" under its own name, so
+        # every other bracket must be an internal unit such as "[재무본부]".
+        senders = {company_name(name) for name in sender_names if name and name.strip()}
+        named = {company_name(c) for c in candidates if company_name(c) in senders}
+        org_unit = re.compile(r'(?:본부|팀|실|부문|센터|그룹|사업부|파트|division|team|group|dept\.?|department)$', re.I)
+        others = [c for c in candidates if company_name(c) not in named]
+        if len(named) == 1 and all(org_unit.search(c.strip()) for c in others):
+            company = named.pop()
     if not company and re.search(COFFEE, subject + '\n' + body, re.I):
         # A coffee-chat subject can contain the recipient, while the employer
         # identifies itself as "안녕하세요. 회사 대표 ... 입니다". Only explicit
@@ -343,7 +354,7 @@ def identity(subject, body, sender_names=(), details=None):
         after = subject.split('[' + bracket + ']', 1)[-1] if bracket else ''
         after = re.sub(r'^(?:\s*[-:|])?\s*', '', after)
         role = re.split(r'\s*(?:포지션|채용\s*(?:제안|안내)|제안드|지원\s*(?:결과|접수)|서류\s*(?:결과|전형|접수)|(?:인터뷰|면접)\s*결과|직무\s*지원)', after)[0].strip(' -:|')
-    explicit_roles = list(dict.fromkeys(m.strip() for m in re.findall(r'(?:포지션|채용직무|모집분야|지원분야|직무|직책|역할)\s*[:：]\s*([^\n]{2,100})', body)))
+    explicit_roles = list(dict.fromkeys(m.strip() for m in re.findall(r'(?:포지션명|포지션|채용직무|모집분야|지원분야|직무|직책|역할)\s*[:：]\s*([^\n|]{2,100})', body)))
     if len(explicit_roles) == 1: role = explicit_roles[0]
     elif len(explicit_roles) > 1: role = ''
     elif bracket_role: role = bracket_role
@@ -564,6 +575,11 @@ def classify_thread(thread):
             event['reason'] += '; ' + identity_details['role_note']
         if unknown_application_role:
             event['reason'] += '; 지원 직무 확인 필요 (커피챗 대화명만 확인됨)'
+        if (company and not role and not identity_details.get('needs_review') and not m['forwarded_only']
+                and not uncertain_result and not unknown_application_role):
+            # The only open question is the role: result notices rarely repeat
+            # it. The ingester may link to a unique open application instead.
+            event['role_unspecified'] = True
         result.append(event)
     if result: result[-1]['apply'] = True
     return stamp_events(result)

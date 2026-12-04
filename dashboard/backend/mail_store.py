@@ -21,6 +21,8 @@ REASONS = {'proposal_unanswered': '제안 메일 미회신', 'pending': '지원�
 LIFECYCLE_KINDS = {'applied', 'responded', 'coffee_chat', 'interview', 'offer', 'rejected', 'expired', 'hired', 'withdrawn'}
 PHASE = {'Evaluated': 0, 'Applied': 1, 'Responded': 2, 'Interview': 3, 'Offer': 4, 'Rejected': 5, 'Hired': 5, 'Discarded': 5, 'SKIP': 0}
 INACTIVE_OUTCOMES = {'superseded', 'classification_retracted'}
+OPEN_APPLICATION_STATUSES = {'Applied', 'Responded', 'Interview'}
+ROLELESS_RESULT_KINDS = {'rejected', 'interview', 'offer', 'expired'}
 
 
 def timestamp(value):
@@ -63,6 +65,8 @@ def validate_bundle(bundle):
             event['coffee_chat_stage'] = raw['coffee_chat_stage']
         if raw.get('coffee_chat_note'):
             event['coffee_chat_note'] = clean(raw['coffee_chat_note'], 300)
+        if raw.get('role_unspecified') is True:
+            event['role_unspecified'] = True
         if isinstance(raw.get('company_aliases'), list):
             event['company_aliases'] = sorted({clean(value, 200) for value in raw['company_aliases'] if isinstance(value, str) and value.strip()})[:10]
         for field in ('classification_fingerprint', 'classifier_version'):
@@ -94,6 +98,9 @@ def classification_fingerprint(event):
     """Hash input meaning, excluding derived links, run IDs, and classifier version."""
     keys = ('event_id', 'thread_id', 'message_id', 'event_at', 'company', 'role', 'kind', 'evidence_text', 'reason', 'source_name', 'mail_url', 'job_url', 'subject', 'needs_review', 'apply', 'coffee_chat_stage', 'coffee_chat_note', 'company_aliases', 'review_resolution')
     value = {key: event.get(key) for key in keys}
+    if event.get('role_unspecified'):
+        # Only present when set, so earlier ledger fingerprints stay unchanged.
+        value['role_unspecified'] = True
     if event.get('identity_source') == 'operator_reviewed':
         value.update({key: event.get(key) for key in ('identity_source', 'identity_evidence', 'tracker_id')})
         if value.get('tracker_id') is not None:
@@ -236,6 +243,26 @@ def explicit_result_alias(event, candidate):
     return bool(event_company_aliases(event).intersection(explicit_company_aliases(candidate['company']))) and not conflicting_posting(event_job(event), candidate)
 
 
+def unique_open_application(event, company_matches, rows):
+    """A role-less employer result notice links only to that company's single open application.
+
+    Result mails ("서류전형 결과 안내") usually omit the role. When the company's
+    tracker history holds exactly one application still in progress, dated on
+    or before the mail, that application is the only one the notice can close.
+    Headhunter mail, mail with any other identity doubt, and companies with
+    several open applications stay in review.
+    """
+    if not event.get('role_unspecified') or event.get('kind') not in ROLELESS_RESULT_KINDS or event.get('source_name') != 'company_mail':
+        return None
+    by_id = {str(row['num']): row for row in rows}
+    open_ids = {str(c['tracker_id']) for c in company_matches
+                if str(c['tracker_id']) in by_id and by_id[str(c['tracker_id'])]['status'] in OPEN_APPLICATION_STATUSES
+                and (by_id[str(c['tracker_id'])].get('date') or '') <= event['event_at'][:10]}
+    if len(open_ids) != 1:
+        return None
+    return by_id[open_ids.pop()]
+
+
 def resolve_job(store, event, ledger, decisions, rows, exported, peer_events=None):
     job = event_job(event)
     if event.get('identity_source') == 'operator_reviewed' and event.get('identity_evidence') and event.get('tracker_id') is not None:
@@ -321,6 +348,16 @@ def resolve_job(store, event, ledger, decisions, rows, exported, peer_events=Non
         # unresolved same-company result must not silently create a second row.
         review_names = set().union(*(company_review_names(value) for value in event_company_aliases(event)))
         company_matches = [candidate for candidate in candidates if candidate.get('tracker_id') is not None and review_names.intersection(company_review_names(candidate.get('company')) | explicit_company_aliases(candidate.get('company'))) and not conflicting_posting(event_job(event), candidate)]
+        # Never resolve a multi-posting ambiguity found above by company alone.
+        open_row = unique_open_application(event, company_matches, rows) if len(unique) <= 1 else None
+        if open_row is not None:
+            linked = store.tracker_job(open_row)
+            linked['aliases'] = sorted(aliases(linked) | aliases(job))
+            event['needs_review'] = False
+            event['identity_source'] = 'unique_open_application'
+            event['identity_evidence'] = f'메일에 직무명이 없지만 같은 회사의 진행 중 지원이 #{open_row["num"]} 하나뿐이라 그 기록에 연결했습니다.'
+            key, decision = store.matching_decision(linked, decisions['decisions'])
+            return linked, key or linked['id'], decision, open_row
         if company_matches:
             event['needs_review'] = True
             event['identity_note'] = '같은 회사의 기존 지원 이력이 있지만 전체 직무명 또는 공고 연결을 확정할 수 없어 새 지원 기록을 만들지 않았습니다.'
